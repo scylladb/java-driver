@@ -404,6 +404,24 @@ public class ChannelPool implements AsyncAutoCloseable {
     }
 
     /**
+     * Reshards at most once for the current batch of new channels. If the node restarted while they
+     * were connecting, some still report the layout we already have, so any channel that differs
+     * from it carries the new one. Channels that don't match the resulting layout are not added.
+     */
+    private void reshardIfShardCountChanged() {
+      for (CompletionStage<DriverChannel> pendingChannel : pendingChannels) {
+        CompletableFuture<DriverChannel> future = pendingChannel.toCompletableFuture();
+        if (!future.isCompletedExceptionally()) {
+          ShardingInfo info = CompletableFutures.getCompleted(future).getShardingInfo();
+          if (getShardsCount(info) != channels.length) {
+            reshard(info);
+            return;
+          }
+        }
+      }
+    }
+
+    /**
      * Rebuilds the pool when the node reports a new shard count, which happens if it was restarted
      * with a different one. The channels of the previous layout are closed.
      */
@@ -646,6 +664,9 @@ public class ChannelPool implements AsyncAutoCloseable {
       assert adminExecutor.inEventLoop();
       Throwable[] fatalError = new Throwable[1];
       int[] invalidKeyspaceErrors = new int[] {0};
+      if (!isClosing) {
+        reshardIfShardCountChanged();
+      }
       int attemptedChannelCount = pendingChannels.size();
       for (CompletionStage<DriverChannel> pendingChannel : new ArrayList<>(pendingChannels)) {
         CompletableFuture<DriverChannel> future = pendingChannel.toCompletableFuture();
@@ -687,10 +708,8 @@ public class ChannelPool implements AsyncAutoCloseable {
               }
             }
             LOG.debug("[{}] New channel added {}", logPrefix, channel);
-            if (getShardsCount(channel.getShardingInfo()) != channels.length) {
-              reshard(channel.getShardingInfo());
-            }
-            if (channels[channel.getShardId()].size() < wantedCount) {
+            if (getShardsCount(channel.getShardingInfo()) == channels.length
+                && channels[channel.getShardId()].size() < wantedCount) {
               addChannel(channel);
             } else {
               // TODO: buffer those channels up to some limit

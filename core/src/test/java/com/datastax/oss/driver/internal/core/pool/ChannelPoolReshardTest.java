@@ -113,6 +113,43 @@ public class ChannelPoolReshardTest extends ChannelPoolTestBase {
     verify(channel4, never()).close();
   }
 
+  @Test
+  public void should_reshard_only_once_when_a_batch_mixes_old_and_new_layouts() throws Exception {
+    when(reconnectionSchedule.nextDelay()).thenReturn(Duration.ofMillis(50));
+    when(defaultProfile.getInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE)).thenReturn(3);
+
+    ShardingInfo oneShard = newShardingInfo(1);
+    ShardingInfo twoShards = newShardingInfo(2);
+    DriverChannel channel1 = newMockDriverChannel(1, oneShard, 0);
+    // The node restarts while this batch connects: the second result already has the new layout,
+    // the third still reports the old one
+    DriverChannel channel2 = newMockDriverChannel(2, twoShards, 1);
+    DriverChannel channel3 = newMockDriverChannel(3, oneShard, 0);
+    DriverChannel channel4 = newMockDriverChannel(4, twoShards, 0);
+    DriverChannel channel5 = newMockDriverChannel(5, twoShards, 0);
+    DriverChannel channel6 = newMockDriverChannel(6, twoShards, 1);
+    when(channelFactory.connect(eq(node), any(DriverChannelOptions.class)))
+        .thenReturn(CompletableFuture.completedFuture(channel1))
+        .thenReturn(CompletableFuture.completedFuture(channel2))
+        .thenReturn(CompletableFuture.completedFuture(channel3))
+        .thenReturn(CompletableFuture.completedFuture(channel4))
+        .thenReturn(CompletableFuture.completedFuture(channel5))
+        .thenReturn(CompletableFuture.completedFuture(channel6));
+
+    CompletionStage<ChannelPool> poolFuture =
+        ChannelPool.init(node, null, NodeDistance.LOCAL, context, "test");
+    assertThatStage(poolFuture).isSuccess();
+    ChannelPool pool = poolFuture.toCompletableFuture().get();
+
+    verify(eventBus, VERIFY_TIMEOUT).fire(ChannelEvent.reconnectionStopped(node));
+    verify(channel3, VERIFY_TIMEOUT).close();
+    verify(channel2, never()).close();
+    assertThat(pool.channels).hasSize(2);
+    assertThat(pool.channels[0]).containsOnly(channel4, channel5);
+    assertThat(pool.channels[1]).containsOnly(channel2, channel6);
+    assertThat(node.getShardingInfo()).isSameAs(twoShards);
+  }
+
   private static ShardingInfo newShardingInfo(int shardsCount) {
     ShardingInfo shardingInfo = mock(ShardingInfo.class);
     when(shardingInfo.getShardsCount()).thenReturn(shardsCount);
