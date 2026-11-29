@@ -18,12 +18,14 @@
 package com.datastax.oss.driver.internal.core.metrics;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.Level;
+import com.codahale.metrics.Meter;
 import com.codahale.metrics.MetricRegistry;
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.config.DriverConfig;
@@ -48,6 +50,40 @@ import org.junit.runner.RunWith;
 
 @RunWith(DataProviderRunner.class)
 public class DropwizardNodeMetricUpdaterTest {
+
+  @Test
+  public void should_keep_existing_metric_when_registration_fails() {
+    // given
+    Node node = mock(Node.class);
+    InternalDriverContext context = mock(InternalDriverContext.class);
+    DriverExecutionProfile profile = mock(DriverExecutionProfile.class);
+    DriverConfig config = mock(DriverConfig.class);
+    Set<NodeMetric> enabledMetrics = Collections.singleton(DefaultNodeMetric.UNSENT_REQUESTS);
+    when(context.getSessionName()).thenReturn("s0");
+    when(context.getConfig()).thenReturn(config);
+    when(config.getDefaultProfile()).thenReturn(profile);
+    when(profile.getDuration(DefaultDriverOption.METRICS_NODE_EXPIRE_AFTER))
+        .thenReturn(AbstractMetricUpdater.MIN_EXPIRE_AFTER);
+    when(profile.getString(DefaultDriverOption.METRICS_ID_GENERATOR_PREFIX, "")).thenReturn("");
+    DefaultMetricIdGenerator idGenerator = new DefaultMetricIdGenerator(context);
+    when(context.getMetricIdGenerator()).thenReturn(idGenerator);
+    MetricRegistry registry = new MetricRegistry();
+
+    when(node.getEndPoint())
+        .thenReturn(new DefaultEndPoint(new InetSocketAddress("127.0.0.1", 9042)));
+    DropwizardNodeMetricUpdater updater =
+        new DropwizardNodeMetricUpdater(node, context, enabledMetrics, registry);
+
+    updater.clearMetrics();
+    String metricName = "s0.nodes.127_0_0_1:9042.errors.request.unsent";
+    Meter existing = registry.meter(metricName);
+
+    assertThatIllegalArgumentException()
+        .isThrownBy(() -> updater.incrementCounter(DefaultNodeMetric.UNSENT_REQUESTS, null, 1));
+    updater.clearMetrics();
+
+    assertThat(registry.getMetrics().get(metricName)).isSameAs(existing);
+  }
 
   @Test
   public void should_remove_metrics_registered_before_endpoint_change() {
