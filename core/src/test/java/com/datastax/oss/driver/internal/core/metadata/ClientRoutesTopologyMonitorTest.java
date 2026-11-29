@@ -1423,9 +1423,10 @@ public class ClientRoutesTopologyMonitorTest {
       throws Exception {
     UUID hostId = UUID.randomUUID();
     initHandler();
+    int queriesAfterInit = handler.capturedQueries.size();
     handler.setRoutes(ImmutableMap.of(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042)));
-    handler.setNextQueryResult(
-        AdminResultTestHelper.mockResult(mockRouteRow(hostId, "proxy.example.com:9042", 9042)));
+    AdminRow invalidRow = mockRouteRow(hostId, "proxy.example.com:9042", 9042);
+    handler.setNextQueryResult(AdminResultTestHelper.mockResult(invalidRow));
 
     eventBus.fire(
         new ClientRoutesUpdateEvent(
@@ -1433,8 +1434,24 @@ public class ClientRoutesTopologyMonitorTest {
             Collections.singletonList(connectionId),
             Collections.singletonList(hostId.toString())));
 
+    assertThat(handler.capturedQueries).hasSize(queriesAfterInit + 1);
+    assertThat(handler.lastCapturedQuery()).contains("host_id IN", hostId.toString());
+    verify(invalidRow).getString("address");
     assertThat(handler.getRoutes()).containsOnlyKeys(hostId);
     assertThat(handler.getRoutes().get(hostId).getHostname()).isEqualTo("127.0.0.1");
+  }
+
+  @Test
+  public void should_cache_scoped_ipv6_address_from_client_routes() throws Exception {
+    UUID hostId = UUID.randomUUID();
+    handler.setNextQueryResult(
+        AdminResultTestHelper.mockResult(mockRouteRow(hostId, "fe80::1%eth0", 9042)));
+    when(controlConnection.channel()).thenReturn(Mockito.mock(DriverChannel.class));
+
+    handler.refresh().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    assertThat(handler.getRoutes()).containsOnlyKeys(hostId);
+    assertThat(handler.getRoutes().get(hostId).getHostname()).isEqualTo("fe80::1%eth0");
   }
 
   @Test

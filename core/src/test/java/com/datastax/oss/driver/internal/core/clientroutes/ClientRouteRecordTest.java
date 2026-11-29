@@ -65,6 +65,18 @@ public class ClientRouteRecordTest {
   }
 
   @Test
+  public void should_accept_scoped_ipv6_addresses_without_accepting_malformed_scopes() {
+    for (String address : new String[] {"fe80::1%1", "fe80::1%eth0", "[fe80::1%eth0]"}) {
+      assertThat(new ClientRouteRecord(HOST_ID, address, 9042).getHostname()).isEqualTo(address);
+    }
+    for (String address :
+        new String[] {"example.com%eth0", "fe80::1%", "fe80::1%bad%scope", "[fe80::1%eth0]:9042"}) {
+      assertThatThrownBy(() -> new ClientRouteRecord(HOST_ID, address, 9042))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
   public void should_reject_port_outside_the_valid_range() {
     assertThatThrownBy(() -> new ClientRouteRecord(HOST_ID, "proxy.example.com", 0))
         .isInstanceOf(IllegalArgumentException.class)

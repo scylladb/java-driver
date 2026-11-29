@@ -17,13 +17,36 @@
  */
 package com.datastax.oss.driver.internal.core.clientroutes;
 
+import com.datastax.oss.driver.shaded.guava.common.net.InetAddresses;
 import java.util.regex.Pattern;
 
 /** Validates a client-route hostname or IP address without resolving DNS. */
 public final class ClientRouteAddressValidator {
   private static final Pattern VALID_HOSTNAME_OR_IP = Pattern.compile("^[a-zA-Z0-9._:\\[\\]-]+$");
+  private static final Pattern IPV6_SCOPE = Pattern.compile("[a-zA-Z0-9_.-]+");
 
   private ClientRouteAddressValidator() {}
+
+  /** Validates a table address, which may include an IPv6 scope identifier. */
+  public static void validateRouteAddress(String address, String name) {
+    if (isScopedIpv6(address)) {
+      return;
+    }
+    validate(address, name);
+  }
+
+  private static boolean isScopedIpv6(String address) {
+    String literal = address;
+    if (address.startsWith("[") && address.endsWith("]")) {
+      literal = address.substring(1, address.length() - 1);
+    }
+    int separator = literal.indexOf('%');
+    if (separator < 0 || !IPV6_SCOPE.matcher(literal.substring(separator + 1)).matches()) {
+      return false;
+    }
+    String ip = literal.substring(0, separator);
+    return ip.indexOf(':') >= 0 && InetAddresses.isInetAddress(ip);
+  }
 
   public static void validate(String address, String name) {
     if (address.trim().isEmpty()) {
