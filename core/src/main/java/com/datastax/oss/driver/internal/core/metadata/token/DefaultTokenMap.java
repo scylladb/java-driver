@@ -45,6 +45,7 @@ import java.nio.ByteBuffer;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -284,36 +285,37 @@ public class DefaultTokenMap implements TokenMap {
       Collection<Node> nodes, TokenFactory tokenFactory, String logPrefix) {
     Map<Token, Node> tokenToPrimary = new HashMap<>();
     SortedSet<Token> sortedTokens = new TreeSet<>();
+    Set<Token> duplicates = new LinkedHashSet<>();
+    Set<Node> firstClaimants = new LinkedHashSet<>();
     Token firstDuplicate = null;
-    Node firstKept = null;
-    Node firstIgnored = null;
-    int duplicates = 0;
     for (Node node : nodes) {
       for (String tokenString : ((DefaultNode) node).getRawTokens()) {
         Token token = tokenFactory.parse(tokenString);
         sortedTokens.add(token);
         Node previous = tokenToPrimary.put(token, node);
         if (previous != null && previous != node) {
-          Node kept = choosePrimary(previous, node);
-          tokenToPrimary.put(token, kept);
-          if (duplicates++ == 0) {
+          tokenToPrimary.put(token, choosePrimary(previous, node));
+          duplicates.add(token);
+          if (firstDuplicate == null) {
             firstDuplicate = token;
-            firstKept = kept;
-            firstIgnored = (kept == node) ? previous : node;
+          }
+          if (token.equals(firstDuplicate)) {
+            firstClaimants.add(previous);
+            firstClaimants.add(node);
           }
         }
       }
     }
-    if (duplicates > 0) {
+    if (firstDuplicate != null) {
       LOG.warn(
           "[{}] Found {} duplicate token(s) while building the token map, "
               + "check for stale entries in system.peers. "
-              + "First one: token {} is owned by both {} and {}, using the former",
+              + "First one: token {} is claimed by {}, using {}",
           logPrefix,
-          duplicates,
+          duplicates.size(),
           firstDuplicate,
-          firstKept,
-          firstIgnored);
+          firstClaimants,
+          tokenToPrimary.get(firstDuplicate));
     }
     return new TokenToPrimaryAndRing(
         ImmutableMap.copyOf(tokenToPrimary), ImmutableList.copyOf(sortedTokens));
