@@ -52,11 +52,11 @@ public abstract class CollectionElementAssignment implements Assignment {
       @NonNull CqlIdentifier columnId,
       @NonNull Operator operator,
       @Nullable Term key,
-      @NonNull Term value,
+      @Nullable Term value,
       char opening,
       char closing) {
     Preconditions.checkNotNull(columnId);
-    Preconditions.checkNotNull(value);
+    Preconditions.checkArgument(key != null || value != null);
     this.columnId = columnId;
     this.operator = operator;
     this.key = key;
@@ -75,15 +75,19 @@ public abstract class CollectionElementAssignment implements Assignment {
     builder.append(opening);
     if (key != null) {
       key.appendTo(builder);
-      builder.append(':');
     }
-    value.appendTo(builder);
+    if (value != null) {
+      if (key != null) {
+        builder.append(':');
+      }
+      value.appendTo(builder);
+    }
     return builder.append(closing).toString();
   }
 
   @Override
   public boolean isIdempotent() {
-    return (key == null || key.isIdempotent()) && value.isIdempotent();
+    return (key == null || key.isIdempotent()) && (value == null || value.isIdempotent());
   }
 
   @NonNull
@@ -96,7 +100,7 @@ public abstract class CollectionElementAssignment implements Assignment {
     return key;
   }
 
-  @NonNull
+  @Nullable
   public Term getValue() {
     return value;
   }

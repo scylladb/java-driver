@@ -21,8 +21,12 @@ import static com.datastax.oss.driver.api.querybuilder.Assertions.assertThat;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.literal;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.update;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 
 import com.datastax.oss.driver.api.querybuilder.Literal;
+import com.datastax.oss.driver.api.querybuilder.term.Term;
+import com.datastax.oss.driver.internal.querybuilder.update.CollectionElementAssignment;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableSet;
@@ -201,5 +205,17 @@ public class UpdateFluentAssignmentTest {
                 .whereColumn("k")
                 .isEqualTo(bindMarker()))
         .hasCql("UPDATE foo SET m=m-{1} WHERE k=?");
+  }
+
+  @Test
+  public void should_keep_map_removal_key_and_ignore_value_bind_marker() {
+    Term key = bindMarker("map_key");
+    CollectionElementAssignment assignment =
+        (CollectionElementAssignment) Assignment.removeMapEntry("m", key, bindMarker("map_value"));
+
+    assertSame(key, assignment.getKey());
+    assertNull(assignment.getValue());
+    assertThat(update("foo").set(assignment).whereColumn("k").isEqualTo(bindMarker()))
+        .hasCql("UPDATE foo SET m=m-{:map_key} WHERE k=?");
   }
 }
