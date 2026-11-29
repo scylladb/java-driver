@@ -35,6 +35,7 @@ public class ClientRouteRecord {
     if (hostname.isEmpty()) {
       throw new IllegalArgumentException("hostname must not be empty");
     }
+    ClientRouteAddressValidator.validate(hostname, "hostname");
     if (port < 1 || port > 65535) {
       throw new IllegalArgumentException("port must be between 1 and 65535, got: " + port);
     }
