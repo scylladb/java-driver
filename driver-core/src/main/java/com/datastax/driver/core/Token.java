@@ -739,17 +739,10 @@ public abstract class Token implements Comparable<Token> {
               "CDC partition key has invalid length: expected {} bytes, but got {} bytes",
               CDC_PARTITION_KEY_LENGTH,
               length);
-        }
-        if (length < 8) {
           return MIN_TOKEN;
         }
 
         long upperDword = partitionKey.getLong(offset + 0);
-        if (length != CDC_PARTITION_KEY_LENGTH) {
-          // Use first 8 bytes as token and skip checking the version
-          return new CDCToken(upperDword);
-        }
-
         long lowerDword = partitionKey.getLong(offset + 8);
         long version = lowerDword & VERSION_MASK;
         if (version < MIN_SUPPORTED_VERSION || version > MAX_SUPPORTED_VERSION) {
