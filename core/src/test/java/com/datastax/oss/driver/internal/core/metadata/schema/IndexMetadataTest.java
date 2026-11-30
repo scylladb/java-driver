@@ -39,9 +39,13 @@ public class IndexMetadataTest {
             ImmutableMap.of("class_name", "com.datastax.MyClass"));
     String describe = indexMetadata.describe(true);
     assertThat(describe)
-        .contains(
+        .isEqualTo(
             "CREATE CUSTOM INDEX myname ON ks1.mytable (myTarget)\n"
-                + "USING 'com.datastax.MyClass'");
+                + "USING 'com.datastax.MyClass';");
+    assertThat(indexMetadata.describe(false))
+        .isEqualTo(
+            "CREATE CUSTOM INDEX \"myname\" ON \"ks1\".\"mytable\" (myTarget) "
+                + "USING 'com.datastax.MyClass';");
   }
 
   @Test
@@ -57,7 +61,25 @@ public class IndexMetadataTest {
 
     assertThat(indexMetadata.describe(false))
         .contains("(values(\"CaseSensitive\"))")
-        .contains("'opt''key' : 'v''alue'");
-    assertThat(indexMetadata.describe(true)).contains("'opt''key' : 'v''alue'");
+        .contains("'opt''key' : 'v''alue'")
+        .endsWith("};");
+    assertThat(indexMetadata.describe(true)).contains("'opt''key' : 'v''alue'").endsWith("};");
+  }
+
+  @Test
+  public void should_terminate_regular_index_description() {
+    IndexMetadata indexMetadata =
+        new DefaultIndexMetadata(
+            CqlIdentifier.fromCql("ks1"),
+            CqlIdentifier.fromCql("myTable"),
+            CqlIdentifier.fromCql("myName"),
+            IndexKind.COMPOSITES,
+            "myTarget",
+            ImmutableMap.of());
+
+    assertThat(indexMetadata.describe(false))
+        .isEqualTo("CREATE INDEX \"myname\" ON \"ks1\".\"mytable\" (myTarget);");
+    assertThat(indexMetadata.describe(true))
+        .isEqualTo("CREATE INDEX myname ON ks1.mytable (myTarget);");
   }
 }
