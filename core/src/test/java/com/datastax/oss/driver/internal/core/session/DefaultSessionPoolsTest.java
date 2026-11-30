@@ -728,6 +728,53 @@ public class DefaultSessionPoolsTest {
   }
 
   @Test
+  public void should_remove_pool_if_node_removed_while_recreating() {
+    checkRemovedWhileRecreating(false);
+  }
+
+  @Test
+  public void should_prioritize_removal_over_distance_change_while_recreating() {
+    checkRemovedWhileRecreating(true);
+  }
+
+  private void checkRemovedWhileRecreating(boolean distanceChanges) {
+    when(node2.getDistance()).thenReturn(NodeDistance.IGNORED);
+
+    ChannelPool pool1 = mockPool(node1);
+    ChannelPool pool2 = mockPool(node2);
+    CompletableFuture<ChannelPool> pool2Future = new CompletableFuture<>();
+    ChannelPool pool3 = mockPool(node3);
+    MockChannelPoolFactoryHelper factoryHelper =
+        MockChannelPoolFactoryHelper.builder(channelPoolFactory)
+            .success(node1, KEYSPACE, NodeDistance.LOCAL, pool1)
+            .success(node3, KEYSPACE, NodeDistance.LOCAL, pool3)
+            .pending(node2, KEYSPACE, NodeDistance.LOCAL, pool2Future)
+            .build();
+
+    CompletionStage<CqlSession> initFuture = newSession();
+    assertThatStage(initFuture).isSuccess();
+    DefaultSession session =
+        (DefaultSession) CompletableFutures.getCompleted(initFuture.toCompletableFuture());
+
+    eventBus.fire(new DistanceEvent(NodeDistance.LOCAL, node2));
+    factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
+
+    eventBus.fire(NodeStateEvent.removed(node2));
+    if (distanceChanges) {
+      eventBus.fire(new DistanceEvent(NodeDistance.REMOTE, node2));
+    }
+    pool2Future.complete(pool2);
+
+    verify(pool2, VERIFY_TIMEOUT).closeAsync();
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(session.getPools())
+                    .containsValues(pool1, pool3)
+                    .doesNotContainKey(node2));
+  }
+
+  @Test
   public void should_close_all_pools_when_closing() {
     ChannelPool pool1 = mockPool(node1);
     ChannelPool pool2 = mockPool(node2);

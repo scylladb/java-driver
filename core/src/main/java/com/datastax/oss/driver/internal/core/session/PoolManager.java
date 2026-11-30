@@ -437,7 +437,8 @@ public class PoolManager implements AsyncAutoCloseable {
       pools.put(node, pool);
       DistanceEvent distanceEvent = pendingDistanceEvents.remove(node);
       NodeStateEvent stateEvent = pendingStateEvents.remove(node);
-      if (stateEvent != null && stateEvent.newState == NodeState.FORCED_DOWN) {
+      if (stateEvent != null
+          && (stateEvent.newState == null || stateEvent.newState == NodeState.FORCED_DOWN)) {
         LOG.debug(
             "[{}] Received {} while the pool was initializing, processing it now",
             logPrefix,
