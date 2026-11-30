@@ -47,6 +47,7 @@ public class BatchStatementBuilder extends StatementBuilder<BatchStatementBuilde
 
   public BatchStatementBuilder(@NonNull BatchStatement template) {
     super(template);
+    this.keyspace = template.getKeyspace();
     this.batchType = template.getBatchType();
     this.statementsBuilder = ImmutableList.<BatchableStatement<?>>builder().addAll(template);
     this.statementsCount = template.size();
