@@ -68,7 +68,7 @@ public class ReloadingKeyManagerFactory extends KeyManagerFactory implements Aut
    * reload before returning, to confirm that the file exists and is readable.
    *
    * @param keystorePath the keystore file to reload
-   * @param keystorePassword the keystore password
+   * @param keystorePassword the keystore password, or null if not configured
    * @param reloadInterval the duration between reload attempts. Set to {@link Optional#empty()} to
    *     disable scheduled reloading.
    * @return a reloading key manager factory backed by the given keystore
@@ -78,13 +78,14 @@ public class ReloadingKeyManagerFactory extends KeyManagerFactory implements Aut
       throws UnrecoverableKeyException, KeyStoreException, NoSuchAlgorithmException,
           CertificateException, IOException {
     KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+    char[] password = keystorePassword == null ? null : keystorePassword.toCharArray();
 
     KeyStore ks;
     try (InputStream ksf = Files.newInputStream(keystorePath)) {
       ks = KeyStore.getInstance(KEYSTORE_TYPE);
-      ks.load(ksf, keystorePassword.toCharArray());
+      ks.load(ksf, password);
     }
-    kmf.init(ks, keystorePassword.toCharArray());
+    kmf.init(ks, password);
 
     ReloadingKeyManagerFactory reloadingKeyManagerFactory = new ReloadingKeyManagerFactory(kmf);
     reloadingKeyManagerFactory.start(keystorePath, keystorePassword, reloadInterval);
@@ -164,11 +165,12 @@ public class ReloadingKeyManagerFactory extends KeyManagerFactory implements Aut
     }
 
     final KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);
+    char[] password = keystorePassword == null ? null : keystorePassword.toCharArray();
     try (InputStream inputStream = new ByteArrayInputStream(keyStoreBytes)) {
-      keyStore.load(inputStream, keystorePassword.toCharArray());
+      keyStore.load(inputStream, password);
     }
     KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-    kmf.init(keyStore, keystorePassword.toCharArray());
+    kmf.init(keyStore, password);
     logger.info("Detected updates to KeyStore file {}", keystorePath);
 
     this.spi.keyManager.set((X509ExtendedKeyManager) kmf.getKeyManagers()[0]);
