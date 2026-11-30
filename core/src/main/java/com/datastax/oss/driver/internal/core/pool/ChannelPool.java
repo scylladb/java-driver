@@ -680,9 +680,9 @@ public class ChannelPool implements AsyncAutoCloseable {
 
     private void onChannelCloseStarted(DriverChannel channel) {
       assert adminExecutor.inEventLoop();
-      if (!isClosing) {
+      // A channel removed during shrink has already been reported as closed.
+      if (!isClosing && channels[channel.getShardId()].remove(channel)) {
         LOG.debug("[{}] Channel {} started graceful shutdown", logPrefix, channel);
-        channels[channel.getShardId()].remove(channel);
         closingChannels.add(channel);
         eventBus.fire(ChannelEvent.channelClosed(node));
         reconnection.start();
@@ -740,6 +740,8 @@ public class ChannelPool implements AsyncAutoCloseable {
             }
             for (DriverChannel channel : toRemove) {
               channels[channel.getShardId()].remove(channel);
+              // Retain ownership while it drains, including before its close-started notification.
+              closingChannels.add(channel);
               channel.close();
               eventBus.fire(ChannelEvent.channelClosed(node));
             }
