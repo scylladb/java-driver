@@ -21,8 +21,6 @@ import static com.datastax.oss.driver.api.querybuilder.Assertions.assertThat;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.literal;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.update;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
 
 import com.datastax.oss.driver.api.querybuilder.Literal;
 import com.datastax.oss.driver.api.querybuilder.term.Term;
@@ -213,8 +211,8 @@ public class UpdateFluentAssignmentTest {
     CollectionElementAssignment assignment =
         (CollectionElementAssignment) Assignment.removeMapEntry("m", key, bindMarker("map_value"));
 
-    assertSame(key, assignment.getKey());
-    assertNull(assignment.getValue());
+    assertThat(assignment.getKey()).isSameAs(key);
+    assertThat(assignment.getValue()).isNull();
     assertThat(update("foo").set(assignment).whereColumn("k").isEqualTo(bindMarker()))
         .hasCql("UPDATE foo SET m=m-{:map_key} WHERE k=?");
   }
