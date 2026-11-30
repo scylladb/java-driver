@@ -166,6 +166,49 @@ public class RequestLogFormatterTest {
   }
 
   @Test
+  public void should_format_bound_null_values() {
+    BoundStatement statement =
+        mockPreparedStatement(
+                "UPDATE foo SET v=? WHERE k=?",
+                ImmutableMap.of("v", DataTypes.BLOB, "k", DataTypes.INT))
+            .bind(null, 0);
+
+    assertThat(
+            formatRequest(statement, Integer.MAX_VALUE, true, Integer.MAX_VALUE, Integer.MAX_VALUE))
+        .isEqualTo("[2 values] UPDATE foo SET v=? WHERE k=? [v=NULL, k=0]");
+    assertThat(formatRequest(statement, Integer.MAX_VALUE, true, Integer.MAX_VALUE, 2))
+        .isEqualTo("[2 values] UPDATE foo SET v=? WHERE k=? [v=NU...<truncated>, k=0]");
+  }
+
+  @Test
+  public void should_format_simple_null_positional_value() {
+    SimpleStatement statement =
+        SimpleStatement.builder("UPDATE foo SET v=? WHERE k=?")
+            .addPositionalValue(null)
+            .addPositionalValue(0)
+            .build();
+
+    assertThat(
+            formatRequest(statement, Integer.MAX_VALUE, true, Integer.MAX_VALUE, Integer.MAX_VALUE))
+        .isEqualTo("[2 values] UPDATE foo SET v=? WHERE k=? [v0=NULL, v1=0]");
+    assertThat(formatRequest(statement, Integer.MAX_VALUE, true, Integer.MAX_VALUE, 2))
+        .isEqualTo("[2 values] UPDATE foo SET v=? WHERE k=? [v0=NU...<truncated>, v1=0]");
+  }
+
+  @Test
+  public void should_format_simple_null_named_value() {
+    SimpleStatement statement =
+        SimpleStatement.builder("UPDATE foo SET v=:v WHERE k=:k")
+            .addNamedValue("v", null)
+            .addNamedValue("k", 0)
+            .build();
+
+    assertThat(
+            formatRequest(statement, Integer.MAX_VALUE, true, Integer.MAX_VALUE, Integer.MAX_VALUE))
+        .isEqualTo("[2 values] UPDATE foo SET v=:v WHERE k=:k [v=NULL, k=0]");
+  }
+
+  @Test
   public void should_format_bound_statement_with_unset_values() {
     PreparedStatement preparedStatement =
         mockPreparedStatement(
