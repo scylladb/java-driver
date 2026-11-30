@@ -21,6 +21,7 @@ import com.datastax.oss.driver.shaded.guava.common.collect.HashMultimap;
 import com.datastax.oss.driver.shaded.guava.common.collect.Multimaps;
 import com.datastax.oss.driver.shaded.guava.common.collect.SetMultimap;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import net.jcip.annotations.ThreadSafe;
 import org.slf4j.Logger;
@@ -86,6 +87,9 @@ public class EventBus {
    * <p>The listeners are invoked on the calling thread. It's their responsibility to schedule event
    * processing asynchronously if needed.
    *
+   * <p>Each notification uses a snapshot of registered listeners. Changes during notification apply
+   * to subsequent events.
+   *
    * <p>If listeners throw runtime exceptions, the first exception is rethrown after notifying the
    * remaining listeners. Additional exceptions are attached as suppressed exceptions. If a listener
    * throws an {@link Error}, it propagates immediately, with any earlier runtime exception attached
@@ -96,8 +100,12 @@ public class EventBus {
     // if the exact match thing gets too cumbersome, we can reconsider, but I'd like to avoid
     // scanning all the keys with instanceof checks.
     Class<?> eventClass = event.getClass();
+    List<Consumer<?>> eventListeners;
+    synchronized (listeners) {
+      eventListeners = new ArrayList<>(listeners.get(eventClass));
+    }
     RuntimeException firstFailure = null;
-    for (Consumer<?> l : new ArrayList<>(listeners.get(eventClass))) {
+    for (Consumer<?> l : eventListeners) {
       @SuppressWarnings("unchecked")
       Consumer<Object> listener = (Consumer<Object>) l;
       LOG.debug("[{}] Notifying {} of {}", logPrefix, listener, event);
