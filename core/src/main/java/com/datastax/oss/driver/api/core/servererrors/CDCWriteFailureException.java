@@ -41,7 +41,7 @@ public class CDCWriteFailureException extends QueryExecutionException {
   }
 
   public CDCWriteFailureException(@NonNull Node coordinator, @NonNull String message) {
-    super(coordinator, "Commitlog does not support CDC mutations", null, false);
+    super(coordinator, message, null, false);
   }
 
   private CDCWriteFailureException(
