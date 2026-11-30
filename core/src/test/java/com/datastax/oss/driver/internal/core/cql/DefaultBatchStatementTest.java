@@ -33,9 +33,32 @@ import com.datastax.oss.driver.api.core.cql.BatchType;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
 import com.datastax.oss.driver.internal.core.util.LoggerTest;
+import java.time.Duration;
 import org.junit.Test;
 
 public class DefaultBatchStatementTest {
+
+  @Test
+  public void should_preserve_request_timeout_when_copying_batch() {
+    Duration timeout = Duration.ofSeconds(45);
+    BatchStatement original = BatchStatement.newInstance(BatchType.LOGGED);
+    BatchStatement configured = original.setTimeout(timeout);
+
+    assertThat(original.getTimeout()).isNull();
+    assertThat(configured.getTimeout()).isEqualTo(timeout);
+    assertThat(configured.setIdempotent(true).getTimeout()).isEqualTo(timeout);
+    assertThat(BatchStatement.builder(configured).build().getTimeout()).isEqualTo(timeout);
+    assertThat(configured.setTimeout(null).getTimeout()).isNull();
+  }
+
+  @Test
+  public void should_return_request_timeout_set_on_builder() {
+    Duration timeout = Duration.ofSeconds(60);
+
+    BatchStatement batch = BatchStatement.builder(BatchType.LOGGED).setTimeout(timeout).build();
+
+    assertThat(batch.getTimeout()).isEqualTo(timeout);
+  }
 
   @Test
   public void should_issue_log_warn_if_statement_have_consistency_level_set() {
