@@ -166,11 +166,7 @@ public class DefaultCreateIndex implements CreateIndexStart, CreateIndexOnTable,
       if (entry.getValue().equals(NO_INDEX_TYPE)) {
         builder.append(entry.getKey().asCql(true));
       } else {
-        builder
-            .append(entry.getValue())
-            .append("(")
-            .append(entry.getKey().asCql(true))
-            .append(")");
+        builder.append(entry.getValue()).append("(").append(entry.getKey().asCql(true)).append(")");
       }
     }
     builder.append(")");
