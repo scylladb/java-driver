@@ -36,6 +36,9 @@ import java.util.Arrays;
 
 public class DefaultPagingState implements PagingState {
 
+  // Keep non-null hashes compatible; represent null with the protocol null-length marker.
+  private static final byte[] NULL_VALUE = {-1, -1, -1, -1};
+
   private final ByteBuffer rawPagingState;
   private final byte[] hash;
   private final int protocolVersion;
@@ -137,6 +140,10 @@ public class DefaultPagingState implements PagingState {
       String queryString = boundStatement.getPreparedStatement().getQuery();
       messageDigest.update(queryString.getBytes(Charset.defaultCharset()));
       for (ByteBuffer value : boundStatement.getValues()) {
+        if (value == null) {
+          messageDigest.update(NULL_VALUE);
+          continue;
+        }
         messageDigest.update(value.duplicate());
       }
     } else {
@@ -144,12 +151,20 @@ public class DefaultPagingState implements PagingState {
       String queryString = simpleStatement.getQuery();
       messageDigest.update(queryString.getBytes(Charset.defaultCharset()));
       for (Object value : simpleStatement.getPositionalValues()) {
+        if (value == null) {
+          messageDigest.update(NULL_VALUE);
+          continue;
+        }
         ByteBuffer encodedValue =
             ValuesHelper.encodeToDefaultCqlMapping(
                 value, attachmentPoint.getCodecRegistry(), attachmentPoint.getProtocolVersion());
         messageDigest.update(encodedValue);
       }
       for (Object value : simpleStatement.getNamedValues().values()) {
+        if (value == null) {
+          messageDigest.update(NULL_VALUE);
+          continue;
+        }
         ByteBuffer encodedValue =
             ValuesHelper.encodeToDefaultCqlMapping(
                 value, attachmentPoint.getCodecRegistry(), attachmentPoint.getProtocolVersion());
