@@ -39,6 +39,7 @@ import com.datastax.oss.driver.internal.core.pool.ChannelPool;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableSet;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
@@ -67,10 +68,12 @@ public class DefaultLoadBalancingPolicyQueryPlanTest extends BasicLoadBalancingP
   int diceRoll;
 
   private DefaultLoadBalancingPolicy defaultPolicy;
+  private boolean useRealShuffles;
 
   @Before
   @Override
   public void setup() {
+    useRealShuffles = false;
     nanoTime = T1;
     diceRoll = 4;
     given(node4.getDatacenter()).willReturn("dc1");
@@ -507,16 +510,77 @@ public class DefaultLoadBalancingPolicyQueryPlanTest extends BasicLoadBalancingP
     assertThat(plan2).containsExactly(node1, node3, node5, node4, node2);
   }
 
+  @Test
+  public void should_build_plan_when_all_replicas_are_in_local_rack() {
+    useRealShuffles = true;
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    given(node1.getRack()).willReturn("rack1");
+    given(node3.getRack()).willReturn("rack1");
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3));
+
+    Queue<Node> plan = defaultPolicy.newQueryPlan(request, session);
+
+    assertThat(new ArrayList<>(plan).subList(0, 2)).containsExactlyInAnyOrder(node1, node3);
+    assertThat(plan).containsExactlyInAnyOrder(node1, node2, node3, node4, node5);
+  }
+
+  @Test
+  public void should_build_plan_when_every_live_node_is_a_local_rack_replica() {
+    useRealShuffles = true;
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    for (Node node : ImmutableList.of(node1, node2, node3, node4, node5)) {
+      given(node.getRack()).willReturn("rack1");
+    }
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node2, node3, node4, node5));
+
+    Queue<Node> plan = defaultPolicy.newQueryPlan(request, session);
+
+    assertThat(plan).containsExactlyInAnyOrder(node1, node2, node3, node4, node5);
+  }
+
+  @Test
+  public void should_keep_one_other_rack_replica_after_local_rack_replicas() {
+    useRealShuffles = true;
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    given(node1.getRack()).willReturn("rack1");
+    given(node3.getRack()).willReturn("rack1");
+    given(node5.getRack()).willReturn("rack2");
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3, node5));
+
+    Queue<Node> plan = defaultPolicy.newQueryPlan(request, session);
+
+    assertThat(new ArrayList<>(plan).subList(0, 2)).containsExactlyInAnyOrder(node1, node3);
+    assertThat(new ArrayList<>(plan).get(2)).isEqualTo(node5);
+    assertThat(plan).containsExactlyInAnyOrder(node1, node2, node3, node4, node5);
+  }
+
   @Override
   protected DefaultLoadBalancingPolicy createAndInitPolicy() {
     DefaultLoadBalancingPolicy defaultPolicy =
         spy(
             new DefaultLoadBalancingPolicy(context, DEFAULT_NAME) {
               @Override
-              protected void shuffleHead(Object[] array, int n) {}
+              protected void shuffleHead(Object[] array, int n) {
+                if (useRealShuffles) {
+                  super.shuffleHead(array, n);
+                }
+              }
 
               @Override
-              protected void shuffleInRange(Object[] array, int startIndex, int endIndex) {}
+              protected void shuffleInRange(Object[] array, int startIndex, int endIndex) {
+                if (useRealShuffles) {
+                  super.shuffleInRange(array, startIndex, endIndex);
+                }
+              }
 
               @Override
               protected long nanoTime() {
