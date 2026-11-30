@@ -46,6 +46,10 @@ public abstract class ArithmeticSelector implements Selector {
     if (parenthesize) {
       builder.append('(');
     }
+    if (builder.length() > 0 && builder.charAt(builder.length() - 1) == '-') {
+      // Separate the minus operator from an operand that might start with another minus.
+      builder.append(' ');
+    }
     child.appendTo(builder);
     if (parenthesize) {
       builder.append(')');

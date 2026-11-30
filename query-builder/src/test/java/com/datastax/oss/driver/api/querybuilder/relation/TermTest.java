@@ -19,6 +19,7 @@ package com.datastax.oss.driver.api.querybuilder.relation;
 
 import static com.datastax.oss.driver.api.querybuilder.Assertions.assertThat;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.add;
+import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.currentDate;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.currentTime;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.currentTimeUuid;
@@ -32,6 +33,7 @@ import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.negate;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.now;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.raw;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.remainder;
+import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.selectFrom;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.subtract;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.toDate;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.toTimestamp;
@@ -60,14 +62,40 @@ public class TermTest {
     assertThat(add(raw("a"), raw("b"))).hasCql("a+b");
     assertThat(add(add(raw("a"), raw("b")), add(raw("c"), raw("d")))).hasCql("a+b+c+d");
     assertThat(subtract(add(raw("a"), raw("b")), add(raw("c"), raw("d")))).hasCql("a+b-(c+d)");
-    assertThat(subtract(add(raw("a"), raw("b")), subtract(raw("c"), raw("d")))).hasCql("a+b-(c-d)");
+    assertThat(subtract(add(raw("a"), raw("b")), subtract(raw("c"), raw("d"))))
+        .hasCql("a+b-(c- d)");
     assertThat(negate(add(raw("a"), raw("b")))).hasCql("-(a+b)");
-    assertThat(negate(subtract(raw("a"), raw("b")))).hasCql("-(a-b)");
+    assertThat(negate(subtract(raw("a"), raw("b")))).hasCql("-(a- b)");
     assertThat(multiply(add(raw("a"), raw("b")), add(raw("c"), raw("d")))).hasCql("(a+b)*(c+d)");
     assertThat(remainder(multiply(raw("a"), raw("b")), multiply(raw("c"), raw("d"))))
         .hasCql("a*b%(c*d)");
     assertThat(remainder(multiply(raw("a"), raw("b")), remainder(raw("c"), raw("d"))))
         .hasCql("a*b%(c%d)");
+  }
+
+  @Test
+  public void should_separate_subtraction_from_negative_terms() {
+    assertThat(subtract(bindMarker(), negate(bindMarker()))).hasCql("?- - ?");
+    assertThat(subtract(literal(5), literal(-1))).hasCql("5- -1");
+    assertThat(subtract(raw("a"), raw("-b"))).hasCql("a- -b");
+    assertThat(
+            selectFrom("t")
+                .all()
+                .whereColumn("a")
+                .isEqualTo(subtract(literal(5), literal(-1)))
+                .whereColumn("b")
+                .isEqualTo(bindMarker())
+                .limit(10))
+        .hasCql("SELECT * FROM t WHERE a=5- -1 AND b=? LIMIT 10");
+  }
+
+  @Test
+  public void should_separate_negation_from_negative_terms() {
+    assertThat(negate(negate(raw("a")))).hasCql("- - a");
+    assertThat(negate(literal(-1))).hasCql("- -1");
+    assertThat(negate(negate(negate(literal(-1))))).hasCql("- - - -1");
+    assertThat(negate(literal(1))).hasCql("- 1");
+    assertThat(subtract(literal(5), literal(1))).hasCql("5- 1");
   }
 
   @Test
