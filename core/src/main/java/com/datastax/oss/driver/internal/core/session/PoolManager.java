@@ -324,7 +324,10 @@ public class PoolManager implements AsyncAutoCloseable {
       NodeState oldState = event.oldState;
       NodeState newState = event.newState;
       if (pending.containsKey(node)) {
-        pendingStateEvents.put(node, event);
+        NodeStateEvent previousEvent = pendingStateEvents.get(node);
+        if (previousEvent == null || previousEvent.newState != null) {
+          pendingStateEvents.put(node, event);
+        }
       } else if (newState == null || newState == NodeState.FORCED_DOWN) {
         ChannelPool pool = pools.remove(node);
         if (pool != null) {

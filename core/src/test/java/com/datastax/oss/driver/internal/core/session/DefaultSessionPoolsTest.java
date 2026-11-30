@@ -22,6 +22,7 @@ import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -729,15 +730,25 @@ public class DefaultSessionPoolsTest {
 
   @Test
   public void should_remove_pool_if_node_removed_while_recreating() {
-    checkRemovedWhileRecreating(false);
+    checkRemovedWhileRecreating(false, null);
   }
 
   @Test
   public void should_prioritize_removal_over_distance_change_while_recreating() {
-    checkRemovedWhileRecreating(true);
+    checkRemovedWhileRecreating(true, null);
   }
 
-  private void checkRemovedWhileRecreating(boolean distanceChanges) {
+  @Test
+  public void should_preserve_removal_if_pending_node_becomes_down() {
+    checkRemovedWhileRecreating(false, NodeState.DOWN);
+  }
+
+  @Test
+  public void should_preserve_removal_if_pending_node_becomes_up() {
+    checkRemovedWhileRecreating(false, NodeState.UP);
+  }
+
+  private void checkRemovedWhileRecreating(boolean distanceChanges, NodeState followingState) {
     when(node2.getDistance()).thenReturn(NodeDistance.IGNORED);
 
     ChannelPool pool1 = mockPool(node1);
@@ -760,6 +771,10 @@ public class DefaultSessionPoolsTest {
     factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
 
     eventBus.fire(NodeStateEvent.removed(node2));
+    if (followingState != null) {
+      NodeState oldState = followingState == NodeState.UP ? NodeState.UNKNOWN : NodeState.UP;
+      eventBus.fire(NodeStateEvent.changed(oldState, followingState, node2));
+    }
     if (distanceChanges) {
       eventBus.fire(new DistanceEvent(NodeDistance.REMOTE, node2));
     }
@@ -772,6 +787,15 @@ public class DefaultSessionPoolsTest {
                 assertThat(session.getPools())
                     .containsValues(pool1, pool3)
                     .doesNotContainKey(node2));
+    assertThat(
+            nettyOptions
+                .adminEventExecutorGroup()
+                .next()
+                .submit(() -> null)
+                .awaitUninterruptibly(5, TimeUnit.SECONDS))
+        .isTrue();
+    verify(pool2, never()).resize(any());
+    factoryHelper.verifyNoMoreCalls();
   }
 
   @Test
