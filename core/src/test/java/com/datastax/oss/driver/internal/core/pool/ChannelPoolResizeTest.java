@@ -26,7 +26,6 @@ package com.datastax.oss.driver.internal.core.pool;
 import static com.datastax.oss.driver.Assertions.assertThat;
 import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.awaitility.Awaitility.await;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -119,7 +118,11 @@ public class ChannelPoolResizeTest extends ChannelPoolTestBase {
 
     pool.resize(NodeDistance.LOCAL);
 
-    verify(eventBus, after(500).times(1)).fire(ChannelEvent.channelClosed(node));
+    // Resize queues the close-start callback, which can run after the first barrier.
+    awaitAdminTasks();
+    awaitAdminTasks();
+
+    verify(eventBus).fire(ChannelEvent.channelClosed(node));
     verify(eventBus, never()).fire(ChannelEvent.reconnectionStarted(node));
     assertThat(pool.size()).isEqualTo(1);
 
