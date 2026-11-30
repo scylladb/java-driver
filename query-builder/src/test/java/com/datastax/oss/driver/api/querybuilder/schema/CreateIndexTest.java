@@ -20,6 +20,7 @@ package com.datastax.oss.driver.api.querybuilder.schema;
 import static com.datastax.oss.driver.api.querybuilder.Assertions.assertThat;
 import static com.datastax.oss.driver.api.querybuilder.SchemaBuilder.createIndex;
 
+import com.datastax.oss.driver.api.core.CqlIdentifier;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import org.junit.Test;
 
@@ -108,6 +109,49 @@ public class CreateIndexTest {
   public void should_generate_create_index_custom_index_type() {
     assertThat(createIndex().onTable("x").andColumn("m", "CUST"))
         .hasCql("CREATE INDEX ON x (CUST(m))");
+  }
+
+  @Test
+  public void should_preserve_mixed_case_column_identifiers() {
+    assertColumnIdentifier("MyCol", "\"MyCol\"");
+  }
+
+  @Test
+  public void should_quote_column_identifiers_with_spaces() {
+    assertColumnIdentifier("my col", "\"my col\"");
+  }
+
+  @Test
+  public void should_quote_reserved_column_identifiers() {
+    assertColumnIdentifier("select", "\"select\"");
+  }
+
+  @Test
+  public void should_escape_quotes_in_column_identifiers() {
+    assertColumnIdentifier("my\"col", "\"my\"\"col\"");
+  }
+
+  @Test
+  public void should_leave_ordinary_column_identifiers_unquoted() {
+    assertColumnIdentifier("mycol", "mycol");
+  }
+
+  private void assertColumnIdentifier(String internal, String expected) {
+    CqlIdentifier column = CqlIdentifier.fromInternal(internal);
+    assertThat(createIndex().onTable("x").andColumn(column))
+        .hasCql("CREATE INDEX ON x (" + expected + ")");
+    assertThat(createIndex().onTable("x").andColumn(expected))
+        .hasCql("CREATE INDEX ON x (" + expected + ")");
+    assertThat(createIndex().onTable("x").andColumnKeys(column))
+        .hasCql("CREATE INDEX ON x (KEYS(" + expected + "))");
+    assertThat(createIndex().onTable("x").andColumnValues(column))
+        .hasCql("CREATE INDEX ON x (VALUES(" + expected + "))");
+    assertThat(createIndex().onTable("x").andColumnEntries(column))
+        .hasCql("CREATE INDEX ON x (ENTRIES(" + expected + "))");
+    assertThat(createIndex().onTable("x").andColumnFull(column))
+        .hasCql("CREATE INDEX ON x (FULL(" + expected + "))");
+    assertThat(createIndex().onTable("x").andColumn(column, "CUST"))
+        .hasCql("CREATE INDEX ON x (CUST(" + expected + "))");
   }
 
   @Test
