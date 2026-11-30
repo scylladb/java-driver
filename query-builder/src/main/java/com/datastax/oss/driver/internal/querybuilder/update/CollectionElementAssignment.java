@@ -75,6 +75,9 @@ public abstract class CollectionElementAssignment implements Assignment {
     builder.append(opening);
     if (key != null) {
       key.appendTo(builder);
+      if (operator == Operator.REMOVE) {
+        return builder.append(closing).toString();
+      }
       builder.append(':');
     }
     value.appendTo(builder);
@@ -83,7 +86,8 @@ public abstract class CollectionElementAssignment implements Assignment {
 
   @Override
   public boolean isIdempotent() {
-    return (key == null || key.isIdempotent()) && value.isIdempotent();
+    return (key == null || key.isIdempotent())
+        && ((operator == Operator.REMOVE && key != null) || value.isIdempotent());
   }
 
   @NonNull

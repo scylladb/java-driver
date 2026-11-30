@@ -385,9 +385,9 @@ public interface Assignment extends CqlSnippet {
   }
 
   /**
-   * Removes a single entry from a map column, as in {@code SET m=m-{?:?}}.
+   * Removes a single entry from a map column, as in {@code SET m=m-{?}}.
    *
-   * <p>The terms must be of the same type as the column's keys and values respectively.
+   * <p>The key must match the column's key type. The value is ignored and must be non-null.
    */
   @NonNull
   static Assignment removeMapEntry(
