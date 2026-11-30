@@ -189,7 +189,7 @@ public class BoundStatementBuilder extends StatementBuilder<BoundStatementBuilde
     return new DefaultBoundStatement(
         preparedStatement,
         variableDefinitions,
-        values,
+        values.clone(),
         executionProfileName,
         executionProfile,
         routingKeyspace,
