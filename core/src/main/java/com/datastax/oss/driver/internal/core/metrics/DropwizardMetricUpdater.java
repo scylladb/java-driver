@@ -34,6 +34,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import net.jcip.annotations.ThreadSafe;
 import org.slf4j.Logger;
@@ -47,6 +48,13 @@ public abstract class DropwizardMetricUpdater<MetricT> extends AbstractMetricUpd
   protected final MetricRegistry registry;
 
   protected final ConcurrentMap<MetricT, Metric> metrics = new ConcurrentHashMap<>();
+
+  // Serializes registry changes and updates to the cached metrics.
+  private final Object registrationLock = new Object();
+
+  // The ids the metrics were registered under. They must not be recomputed at removal time, because
+  // node metric ids depend on the node's endpoint, which can change.
+  private final ConcurrentMap<MetricT, MetricId> registeredIds = new ConcurrentHashMap<>();
 
   protected final ConcurrentMap<MetricT, Reservoir> reservoirs = new ConcurrentHashMap<>();
 
@@ -93,25 +101,39 @@ public abstract class DropwizardMetricUpdater<MetricT> extends AbstractMetricUpd
 
   @Override
   public void clearMetrics() {
-    for (MetricT metric : metrics.keySet()) {
-      MetricId id = getMetricId(metric);
-      registry.remove(id.getName());
+    synchronized (registrationLock) {
+      for (MetricId id : registeredIds.values()) {
+        registry.remove(id.getName());
+      }
+      registeredIds.clear();
+      metrics.clear();
+      reservoirs.clear();
     }
-    metrics.clear();
-    reservoirs.clear();
   }
 
   protected abstract MetricId getMetricId(MetricT metric);
 
-  protected void initializeGauge(
-      MetricT metric, DriverExecutionProfile profile, Supplier<Number> supplier) {
-    if (isEnabled(metric, profile.getName())) {
-      metrics.computeIfAbsent(
+  private Metric getOrRegister(MetricT metric, Function<MetricId, Metric> register) {
+    Metric existing = metrics.get(metric);
+    if (existing != null) {
+      return existing;
+    }
+    synchronized (registrationLock) {
+      return metrics.computeIfAbsent(
           metric,
           m -> {
             MetricId id = getMetricId(m);
-            return registry.gauge(id.getName(), () -> supplier::get);
+            Metric registered = register.apply(id);
+            registeredIds.put(m, id);
+            return registered;
           });
+    }
+  }
+
+  protected void initializeGauge(
+      MetricT metric, DriverExecutionProfile profile, Supplier<Number> supplier) {
+    if (isEnabled(metric, profile.getName())) {
+      getOrRegister(metric, id -> registry.gauge(id.getName(), () -> supplier::get));
     }
   }
 
@@ -128,48 +150,32 @@ public abstract class DropwizardMetricUpdater<MetricT> extends AbstractMetricUpd
       DriverOption significantDigits,
       DriverOption interval) {
     if (isEnabled(metric, profile.getName())) {
-      reservoirs.computeIfAbsent(
-          metric, m -> createHdrReservoir(m, profile, highestLatency, significantDigits, interval));
-      getOrCreateTimerFor(metric);
+      synchronized (registrationLock) {
+        reservoirs.computeIfAbsent(
+            metric,
+            m -> createHdrReservoir(m, profile, highestLatency, significantDigits, interval));
+        getOrCreateTimerFor(metric);
+      }
     }
   }
 
   protected Counter getOrCreateCounterFor(MetricT metric) {
-    return (Counter)
-        metrics.computeIfAbsent(
-            metric,
-            m -> {
-              MetricId id = getMetricId(m);
-              return registry.counter(id.getName());
-            });
+    return (Counter) getOrRegister(metric, id -> registry.counter(id.getName()));
   }
 
   protected Meter getOrCreateMeterFor(MetricT metric) {
-    return (Meter)
-        metrics.computeIfAbsent(
-            metric,
-            m -> {
-              MetricId id = getMetricId(m);
-              return registry.meter(id.getName());
-            });
+    return (Meter) getOrRegister(metric, id -> registry.meter(id.getName()));
   }
 
   protected Histogram getOrCreateHistogramFor(MetricT metric) {
-    return (Histogram)
-        metrics.computeIfAbsent(
-            metric,
-            m -> {
-              MetricId id = getMetricId(m);
-              return registry.histogram(id.getName());
-            });
+    return (Histogram) getOrRegister(metric, id -> registry.histogram(id.getName()));
   }
 
   protected Timer getOrCreateTimerFor(MetricT metric) {
     return (Timer)
-        metrics.computeIfAbsent(
+        getOrRegister(
             metric,
-            m -> {
-              MetricId id = getMetricId(m);
+            id -> {
               Reservoir reservoir = reservoirs.get(metric);
               Timer timer = reservoir == null ? new Timer() : new Timer(reservoir);
               return registry.timer(id.getName(), () -> timer);

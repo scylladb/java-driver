@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import net.jcip.annotations.ThreadSafe;
 import org.eclipse.microprofile.metrics.Counter;
 import org.eclipse.microprofile.metrics.Gauge;
@@ -46,6 +47,13 @@ public abstract class MicroProfileMetricUpdater<MetricT> extends AbstractMetricU
   protected final MetricRegistry registry;
 
   protected final ConcurrentMap<MetricT, Metric> metrics = new ConcurrentHashMap<>();
+
+  // Serializes registry changes and updates to the cached metrics.
+  private final Object registrationLock = new Object();
+
+  // The ids the metrics were registered under. They must not be recomputed at removal time, because
+  // node metric ids depend on the node's endpoint, which can change.
+  private final ConcurrentMap<MetricT, MetricId> registeredIds = new ConcurrentHashMap<>();
 
   protected MicroProfileMetricUpdater(
       InternalDriverContext context, Set<MetricT> enabledMetrics, MetricRegistry registry) {
@@ -84,23 +92,41 @@ public abstract class MicroProfileMetricUpdater<MetricT> extends AbstractMetricU
 
   @Override
   public void clearMetrics() {
-    for (MetricT metric : metrics.keySet()) {
-      MetricId id = getMetricId(metric);
-      Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
-      registry.remove(new MetricID(id.getName(), tags));
+    synchronized (registrationLock) {
+      for (MetricId id : registeredIds.values()) {
+        Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
+        registry.remove(new MetricID(id.getName(), tags));
+      }
+      registeredIds.clear();
+      metrics.clear();
     }
-    metrics.clear();
   }
 
   protected abstract MetricId getMetricId(MetricT metric);
 
-  protected void initializeGauge(
-      MetricT metric, DriverExecutionProfile profile, Gauge<Number> supplier) {
-    if (isEnabled(metric, profile.getName())) {
-      metrics.computeIfAbsent(
+  private Metric getOrRegister(MetricT metric, Function<MetricId, Metric> register) {
+    Metric existing = metrics.get(metric);
+    if (existing != null) {
+      return existing;
+    }
+    synchronized (registrationLock) {
+      return metrics.computeIfAbsent(
           metric,
           m -> {
             MetricId id = getMetricId(m);
+            Metric registered = register.apply(id);
+            registeredIds.put(m, id);
+            return registered;
+          });
+    }
+  }
+
+  protected void initializeGauge(
+      MetricT metric, DriverExecutionProfile profile, Gauge<Number> supplier) {
+    if (isEnabled(metric, profile.getName())) {
+      getOrRegister(
+          metric,
+          id -> {
             String name = id.getName();
             Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
             Metadata metadata =
@@ -124,10 +150,9 @@ public abstract class MicroProfileMetricUpdater<MetricT> extends AbstractMetricU
 
   protected Counter getOrCreateCounterFor(MetricT metric) {
     return (Counter)
-        metrics.computeIfAbsent(
+        getOrRegister(
             metric,
-            m -> {
-              MetricId id = getMetricId(m);
+            id -> {
               Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
               return registry.counter(id.getName(), tags);
             });
@@ -135,10 +160,9 @@ public abstract class MicroProfileMetricUpdater<MetricT> extends AbstractMetricU
 
   protected Meter getOrCreateMeterFor(MetricT metric) {
     return (Meter)
-        metrics.computeIfAbsent(
+        getOrRegister(
             metric,
-            m -> {
-              MetricId id = getMetricId(m);
+            id -> {
               Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
               return registry.meter(id.getName(), tags);
             });
@@ -146,10 +170,9 @@ public abstract class MicroProfileMetricUpdater<MetricT> extends AbstractMetricU
 
   protected Histogram getOrCreateHistogramFor(MetricT metric) {
     return (Histogram)
-        metrics.computeIfAbsent(
+        getOrRegister(
             metric,
-            m -> {
-              MetricId id = getMetricId(m);
+            id -> {
               Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
               return registry.histogram(id.getName(), tags);
             });
@@ -157,10 +180,9 @@ public abstract class MicroProfileMetricUpdater<MetricT> extends AbstractMetricU
 
   protected Timer getOrCreateTimerFor(MetricT metric) {
     return (Timer)
-        metrics.computeIfAbsent(
+        getOrRegister(
             metric,
-            m -> {
-              MetricId id = getMetricId(m);
+            id -> {
               Tag[] tags = MicroProfileTags.toMicroProfileTags(id.getTags());
               return registry.timer(id.getName(), tags);
             });
