@@ -19,6 +19,10 @@ package com.datastax.oss.driver.internal.core.protocol;
 
 import static com.datastax.oss.driver.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import com.datastax.oss.driver.internal.core.util.ByteBufs;
 import com.datastax.oss.protocol.internal.util.Bytes;
@@ -225,9 +229,71 @@ public class ByteBufPrimitiveCodecTest {
   }
 
   @Test
+  public void should_reject_truncated_bytes_before_copying() {
+    ByteBuf source = spy(ByteBufs.wrap(0x00, 0x00, 0x00, 0x04, 0xca, 0xfe));
+    try {
+      assertThatThrownBy(() -> codec.readBytes(source))
+          .isInstanceOf(IndexOutOfBoundsException.class);
+      verify(source, never()).readBytes(any(byte[].class));
+      assertThat(source.readerIndex()).isEqualTo(4);
+    } finally {
+      source.release();
+    }
+  }
+
+  @Test
   public void should_read_null_bytes() {
     ByteBuf source = ByteBufs.wrap(0xFF, 0xFF, 0xFF, 0xFF); // -1 (as an int)
     assertThat(codec.readBytes(source)).isNull();
+  }
+
+  @Test
+  public void should_read_empty_bytes_without_consuming_extra_data() {
+    ByteBuf source = ByteBufs.wrap(0x00, 0x00, 0x00, 0x00, 0xca);
+    try {
+      assertThat(codec.readBytes(source)).isEqualTo(ByteBuffer.allocate(0));
+      assertThat(source.readerIndex()).isEqualTo(4);
+      assertThat(source.readUnsignedByte()).isEqualTo((short) 0xca);
+    } finally {
+      source.release();
+    }
+  }
+
+  @Test
+  public void should_preserve_negative_bytes_lengths_as_null() {
+    ByteBuf source = ByteBufs.wrap(0xff, 0xff, 0xff, 0xfe, 0xca);
+    try {
+      assertThat(codec.readBytes(source)).isNull();
+      assertThat(source.readerIndex()).isEqualTo(4);
+      assertThat(source.readUnsignedByte()).isEqualTo((short) 0xca);
+    } finally {
+      source.release();
+    }
+  }
+
+  @Test
+  public void should_reject_bytes_length_exceeding_written_content() {
+    ByteBuf source = allocate(16);
+    try {
+      source.writeInt(4).writeShort(0xcafe);
+      assertThatThrownBy(() -> codec.readBytes(source))
+          .isInstanceOf(IndexOutOfBoundsException.class);
+      assertThat(source.readerIndex()).isEqualTo(4);
+    } finally {
+      source.release();
+    }
+  }
+
+  @Test
+  public void should_reject_incomplete_bytes_length() {
+    ByteBuf source = ByteBufs.wrap(0x00, 0x00, 0x00);
+    try {
+      assertThatThrownBy(() -> codec.readBytes(source))
+          .isInstanceOf(IndexOutOfBoundsException.class);
+      assertThat(source.readerIndex()).isZero();
+    } finally {
+      source.release();
+    }
   }
 
   @Test

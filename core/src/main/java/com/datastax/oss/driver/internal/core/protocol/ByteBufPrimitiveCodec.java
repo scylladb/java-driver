@@ -115,7 +115,13 @@ public class ByteBufPrimitiveCodec implements PrimitiveCodec<ByteBuf> {
   @Override
   public ByteBuffer readBytes(ByteBuf source) {
     int length = readInt(source);
-    if (length < 0) return null;
+    if (length < 0) {
+      return null;
+    }
+    if (length > source.readableBytes()) {
+      throw new IndexOutOfBoundsException(
+          "Not enough bytes to read a byte array of size " + length);
+    }
     byte[] bytes = new byte[length];
     source.readBytes(bytes);
     return ByteBuffer.wrap(bytes);
