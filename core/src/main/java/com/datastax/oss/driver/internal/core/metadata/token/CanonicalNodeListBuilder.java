@@ -47,7 +47,12 @@ class CanonicalNodeListBuilder {
   }
 
   List<Node> build() {
-    return canonicalLists.computeIfAbsent(elements, ImmutableList::copyOf);
+    List<Node> canonical = canonicalLists.get(elements);
+    if (canonical == null) {
+      canonical = ImmutableList.copyOf(elements);
+      canonicalLists.put(canonical, canonical);
+    }
+    return canonical;
   }
 
   void clear() {
