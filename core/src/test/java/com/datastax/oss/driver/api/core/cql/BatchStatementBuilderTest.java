@@ -42,4 +42,45 @@ public class BatchStatementBuilderTest {
 
     assertThat(copy.getKeyspace()).isNull();
   }
+
+  @Test
+  public void should_infer_keyspace_from_replacement_statement() {
+    SimpleStatement oldStatement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (1)").setKeyspace("oldks");
+    SimpleStatement newStatement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (2)").setKeyspace("newks");
+    BatchStatement template = BatchStatement.newInstance(BatchType.LOGGED, oldStatement);
+
+    BatchStatement copy =
+        BatchStatement.builder(template).clearStatements().addStatement(newStatement).build();
+
+    assertThat(copy.getKeyspace()).isEqualTo(newStatement.getKeyspace());
+  }
+
+  @Test
+  public void should_not_retain_inferred_keyspace_after_clearing_statements() {
+    SimpleStatement statement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (1)").setKeyspace("oldks");
+    BatchStatement template = BatchStatement.newInstance(BatchType.LOGGED, statement);
+
+    BatchStatement copy = BatchStatement.builder(template).clearStatements().build();
+
+    assertThat(copy.getKeyspace()).isNull();
+  }
+
+  @Test
+  public void should_preserve_explicit_keyspace_after_replacing_statements() {
+    SimpleStatement oldStatement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (1)").setKeyspace("oldks");
+    SimpleStatement newStatement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (2)").setKeyspace("newks");
+    BatchStatement template =
+        BatchStatement.newInstance(BatchType.LOGGED, oldStatement)
+            .setKeyspace(oldStatement.getKeyspace());
+
+    BatchStatement copy =
+        BatchStatement.builder(template).clearStatements().addStatement(newStatement).build();
+
+    assertThat(copy.getKeyspace()).isEqualTo(oldStatement.getKeyspace());
+  }
 }
