@@ -93,9 +93,8 @@ public class ExponentialReconnectionPolicy implements ReconnectionPolicy {
         maxDelayMs,
         baseDelayMs);
 
-    // Maximum number of attempts after which we overflow
-    int ceil = (baseDelayMs & (baseDelayMs - 1)) == 0 ? 0 : 1;
-    this.maxAttempts = 64L - Long.numberOfLeadingZeros(Long.MAX_VALUE / baseDelayMs) - ceil;
+    // Largest exponent for which the exponential delay does not overflow
+    this.maxAttempts = 63L - Long.numberOfLeadingZeros(Long.MAX_VALUE / baseDelayMs);
   }
 
   /**
@@ -155,8 +154,12 @@ public class ExponentialReconnectionPolicy implements ReconnectionPolicy {
       long delay = Math.min(baseDelayMs * (1L << attempts++), maxDelayMs);
       // calculate up to 15% jitter, plus or minus (i.e. 85 - 115% of the pure value)
       int jitter = ThreadLocalRandom.current().nextInt(85, 116);
-      // apply jitter
-      delay = (jitter * delay) / 100;
+      // apply jitter without overflowing the multiplication
+      long jitterRemainder = (delay % 100) * jitter / 100;
+      if (delay / 100 > (Long.MAX_VALUE - jitterRemainder) / jitter) {
+        return maxDelayMs;
+      }
+      delay = (delay / 100) * jitter + jitterRemainder;
       // ensure the final delay is between the base and max
       delay = Math.min(maxDelayMs, Math.max(baseDelayMs, delay));
       return delay;

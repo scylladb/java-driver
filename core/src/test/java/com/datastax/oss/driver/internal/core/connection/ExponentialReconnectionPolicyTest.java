@@ -18,6 +18,7 @@
 package com.datastax.oss.driver.internal.core.connection;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
@@ -25,6 +26,7 @@ import com.datastax.oss.driver.api.core.config.DriverConfig;
 import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.api.core.connection.ReconnectionPolicy;
 import com.datastax.oss.driver.api.core.context.DriverContext;
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import org.junit.Before;
@@ -68,5 +70,86 @@ public class ExponentialReconnectionPolicyTest {
       long delay = schedule.nextDelay().toMillis();
       assertThat(delay).isBetween(minJitterDelay, maxJitterDelay);
     }
+  }
+
+  @Test
+  public void should_saturate_without_overflow_for_power_of_two_base_delays() {
+    assertScheduleBounds(1024, 60000);
+  }
+
+  @Test
+  public void should_saturate_without_overflow_for_one_millisecond_base_delay() {
+    assertScheduleBounds(1, 60000);
+  }
+
+  @Test
+  public void should_preserve_non_power_of_two_schedules() {
+    for (long baseDelayMs : new long[] {3, 1000}) {
+      assertScheduleBounds(baseDelayMs, 60000);
+    }
+  }
+
+  @Test
+  public void should_handle_large_delays_without_jitter_overflow() {
+    assertScheduleBounds(1L << 56, Long.MAX_VALUE);
+    assertScheduleBounds(Long.MAX_VALUE / 2, Long.MAX_VALUE);
+    assertScheduleBounds(Long.MAX_VALUE, Long.MAX_VALUE);
+  }
+
+  @Test
+  public void should_keep_equal_base_and_max_delays_constant() {
+    assertScheduleBounds(1, 1);
+    assertScheduleBounds(1024, 1024);
+  }
+
+  @Test
+  public void should_reject_zero_base_delay() {
+    when(profile.getDuration(DefaultDriverOption.RECONNECTION_BASE_DELAY))
+        .thenReturn(Duration.ZERO);
+    assertThatThrownBy(() -> new ExponentialReconnectionPolicy(driverContext))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void should_reject_zero_max_delay() {
+    when(profile.getDuration(DefaultDriverOption.RECONNECTION_MAX_DELAY)).thenReturn(Duration.ZERO);
+    assertThatThrownBy(() -> new ExponentialReconnectionPolicy(driverContext))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  private void assertScheduleBounds(long baseDelayMs, long maxDelayMs) {
+    when(profile.getDuration(DefaultDriverOption.RECONNECTION_BASE_DELAY))
+        .thenReturn(Duration.ofMillis(baseDelayMs));
+    when(profile.getDuration(DefaultDriverOption.RECONNECTION_MAX_DELAY))
+        .thenReturn(Duration.ofMillis(maxDelayMs));
+    ExponentialReconnectionPolicy policy = new ExponentialReconnectionPolicy(driverContext);
+    ReconnectionPolicy.ReconnectionSchedule schedule = policy.newControlConnectionSchedule(false);
+    BigInteger base = BigInteger.valueOf(baseDelayMs);
+    BigInteger max = BigInteger.valueOf(maxDelayMs);
+    int lastSafeExponent = BigInteger.valueOf(Long.MAX_VALUE).divide(base).bitLength() - 1;
+    for (int attempt = 0; attempt < 70; attempt++) {
+      long delay = schedule.nextDelay().toMillis();
+      if (attempt > lastSafeExponent) {
+        assertThat(delay)
+            .as("saturated attempt %s, base %s", attempt, baseDelayMs)
+            .isEqualTo(maxDelayMs);
+      } else {
+        BigInteger exponential = base.shiftLeft(attempt).min(max);
+        long lower =
+            exponential
+                .multiply(BigInteger.valueOf(85))
+                .divide(BigInteger.valueOf(100))
+                .max(base)
+                .longValueExact();
+        long upper =
+            exponential
+                .multiply(BigInteger.valueOf(115))
+                .divide(BigInteger.valueOf(100))
+                .min(max)
+                .longValueExact();
+        assertThat(delay).as("attempt %s, base %s", attempt, baseDelayMs).isBetween(lower, upper);
+      }
+    }
+    assertThat(policy.getMaxAttempts()).isEqualTo(lastSafeExponent);
   }
 }
