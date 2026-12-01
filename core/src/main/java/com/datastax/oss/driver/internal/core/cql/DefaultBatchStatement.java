@@ -478,6 +478,12 @@ public class DefaultBatchStatement implements BatchStatement, RequestRoutingType
         requestRoutingType);
   }
 
+  /** Returns the keyspace configured on this batch without inferring it from child statements. */
+  @Nullable
+  public CqlIdentifier getExplicitKeyspace() {
+    return keyspace;
+  }
+
   @Override
   public CqlIdentifier getKeyspace() {
     if (keyspace != null) {

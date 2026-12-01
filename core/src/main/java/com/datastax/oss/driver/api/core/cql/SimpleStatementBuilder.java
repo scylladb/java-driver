@@ -48,6 +48,7 @@ public class SimpleStatementBuilder
 
   public SimpleStatementBuilder(@NonNull SimpleStatement template) {
     super(template);
+    this.keyspace = template.getKeyspace();
     if (!template.getPositionalValues().isEmpty() && !template.getNamedValues().isEmpty()) {
       throw new IllegalArgumentException(
           "Illegal statement to copy, can't have both named and positional values");
