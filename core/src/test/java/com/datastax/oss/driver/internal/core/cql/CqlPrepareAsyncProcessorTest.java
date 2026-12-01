@@ -19,8 +19,10 @@ package com.datastax.oss.driver.internal.core.cql;
 
 import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -218,6 +220,67 @@ public class CqlPrepareAsyncProcessorTest {
           handler.get().onThrottleReady(true);
           verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler.get());
           verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler.get());
+        }
+      }
+    }
+  }
+
+  @Test
+  public void should_fail_cached_waiters_before_propagating_fatal_deferred_cleanup() {
+    for (boolean admitBeforeReturn : new boolean[] {false, true}) {
+      for (boolean cancel : new boolean[] {false, true}) {
+        try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+          PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+          RequestThrottler throttler = mock(RequestThrottler.class);
+          when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+          Error cleanupFailure = new AssertionError("cleanup failed");
+          AtomicReference<CompletionStage<PreparedStatement>> concurrent = new AtomicReference<>();
+          AtomicReference<CqlPrepareHandler> handler = new AtomicReference<>();
+          doAnswer(
+                  invocation -> {
+                    CqlPrepareHandler queued = invocation.getArgument(0);
+                    handler.set(queued);
+                    concurrent.set(
+                        processor.process(
+                            request, harness.getSession(), harness.getContext(), "test"));
+                    if (cancel) {
+                      queued.handle().cancel(false);
+                    } else {
+                      Timeout timeout = harness.nextScheduledTimeout();
+                      timeout.task().run(timeout);
+                    }
+                    if (admitBeforeReturn) {
+                      queued.onThrottleReady(false);
+                    }
+                    return null;
+                  })
+              .when(throttler)
+              .register(any());
+          doThrow(cleanupFailure).when(throttler).signalTimeout(any());
+          doThrow(cleanupFailure).when(throttler).signalCancel(any());
+
+          assertThatThrownBy(
+                  () ->
+                      processor.process(
+                          request, harness.getSession(), harness.getContext(), "test"))
+              .as("admitBeforeReturn=%s, cancel=%s", admitBeforeReturn, cancel)
+              .isSameAs(cleanupFailure);
+
+          assertThatStage(concurrent.get())
+              .isFailed(error -> assertThat(error).isSameAs(cleanupFailure));
+          assertThat(cache.getIfPresent(request)).isNull();
+          verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler.get());
+          verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler.get());
+          handler.get().onThrottleReady(true);
+          verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler.get());
+          verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler.get());
+          doNothing().when(throttler).register(any());
+          CompletionStage<PreparedStatement> retry =
+              processor.process(request, harness.getSession(), harness.getContext(), "test");
+          assertThat(retry.toCompletableFuture().isDone()).isFalse();
+          assertThat(cache.getIfPresent(request)).isNotNull();
+          verify(throttler, times(2)).register(any());
+          cache.invalidate(request);
         }
       }
     }
