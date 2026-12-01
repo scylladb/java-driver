@@ -106,7 +106,8 @@ public class DaoSelectMethodGenerator extends DaoMethodGenerator {
           .getMessager()
           .error(
               methodElement,
-              "Select methods must return an entity or a type that contains an entity");
+              "Invalid return type: %s methods must return an entity or a type that contains an entity",
+              Select.class.getSimpleName());
       return Optional.empty();
     }
     EntityDefinition entityDefinition = context.getEntityFactory().getDefinition(entityElement);

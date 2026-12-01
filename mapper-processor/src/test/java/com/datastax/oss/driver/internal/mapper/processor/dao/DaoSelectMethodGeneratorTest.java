@@ -125,7 +125,7 @@ public class DaoSelectMethodGeneratorTest extends DaoMethodGeneratorTest {
       assertThat(compilation).hadErrorCount(1);
       assertThat(compilation)
           .hadErrorContaining(
-              "Select methods must return an entity or a type that contains an entity")
+              "Invalid return type: Select methods must return an entity or a type that contains an entity")
           .inFile(compilation.sourceFiles().get(0));
     }
   }
