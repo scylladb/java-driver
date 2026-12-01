@@ -260,6 +260,7 @@ public class EventBusTest {
               }));
     }
 
+    boolean terminated;
     try {
       Future<?> dispatch = executor.submit(() -> bus.fire(event));
       assertThat(callbackStarted.await(5, TimeUnit.SECONDS)).isTrue();
@@ -284,8 +285,9 @@ public class EventBusTest {
     } finally {
       releaseCallback.countDown();
       executor.shutdownNow();
-      assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+      terminated = executor.awaitTermination(5, TimeUnit.SECONDS);
     }
+    assertThat(terminated).isTrue();
   }
 
   @Test
@@ -308,6 +310,7 @@ public class EventBusTest {
 
   @Test
   public void should_ignore_events_without_listeners() {
+    bus.register(ParentEvent.class, e -> results.put("parent", e));
     bus.fire(event);
     assertThat(results).isEmpty();
   }
