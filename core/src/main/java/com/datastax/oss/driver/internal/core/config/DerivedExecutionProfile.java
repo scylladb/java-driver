@@ -24,8 +24,10 @@ import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableSortedSet;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.time.Duration;
 import java.util.AbstractMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedSet;
 import java.util.function.BiFunction;
 
@@ -193,15 +195,20 @@ public class DerivedExecutionProfile implements DriverExecutionProfile {
   public SortedSet<Map.Entry<String, Object>> entrySet() {
     ImmutableSortedSet.Builder<Map.Entry<String, Object>> builder =
         ImmutableSortedSet.orderedBy(Map.Entry.comparingByKey());
-    // builder.add() has no effect if the element already exists, so process the overrides first
-    // since they have higher precedence
+    Set<String> overriddenPaths = new HashSet<>();
+    // Include removals so inherited values cannot reappear in the entry set.
     for (Map.Entry<DriverOption, Object> entry : overrides.entrySet()) {
+      overriddenPaths.add(entry.getKey().getPath());
       if (entry.getValue() != NO_VALUE
           && DriverOptionAliases.resolveKey(overrides, entry.getKey()).equals(entry.getKey())) {
         builder.add(new AbstractMap.SimpleEntry<>(entry.getKey().getPath(), entry.getValue()));
       }
     }
-    builder.addAll(baseProfile.entrySet());
+    for (Map.Entry<String, Object> entry : baseProfile.entrySet()) {
+      if (!overriddenPaths.contains(entry.getKey())) {
+        builder.add(entry);
+      }
+    }
     return builder.build();
   }
 }

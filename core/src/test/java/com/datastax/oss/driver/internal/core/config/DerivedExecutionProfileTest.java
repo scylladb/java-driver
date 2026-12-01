@@ -352,19 +352,61 @@ public class DerivedExecutionProfileTest {
     assertThat(entries).contains(new AbstractMap.SimpleEntry<>("other.option", "from base"));
   }
 
-  /**
-   * A removed option is skipped among the overrides but still arrives from the base, so {@code
-   * entrySet()} lists an option that {@code isDefined()} reports as absent and whose getter throws.
-   * Recorded as observed behaviour, not endorsed.
-   */
   @Test
-  public void should_still_list_a_removed_option_that_the_base_defines() {
+  public void should_omit_a_removed_option_that_the_base_defines() {
+    when(base.entrySet()).thenReturn(baseEntries());
+    DriverExecutionProfile removed = DerivedExecutionProfile.without(base, OPTION);
+
+    assertThat(removed.entrySet())
+        .containsExactly(new AbstractMap.SimpleEntry<>("other.option", "from base"));
+    assertThat(removed.getComparisonKey(OPTION)).isEqualTo(Collections.emptyMap());
+    assertThat(base.entrySet()).hasSize(2);
+  }
+
+  @Test
+  @UseDataProvider("applicationOptionAliases")
+  public void should_omit_removed_application_alias_paths(
+      DriverOption alias, DriverOption canonicalOption) {
+    SortedSet<Map.Entry<String, Object>> entries = baseEntries();
+    entries.add(new AbstractMap.SimpleEntry<>(canonicalOption.getPath(), "application"));
+    when(base.entrySet()).thenReturn(entries);
+
+    assertThat(DerivedExecutionProfile.without(base, alias).entrySet()).isEqualTo(baseEntries());
+    assertThat(DerivedExecutionProfile.without(base, canonicalOption).entrySet())
+        .isEqualTo(baseEntries());
+  }
+
+  @Test
+  public void should_omit_a_removed_custom_option_by_path() {
+    DriverOption customOption = () -> OPTION.getPath();
     when(base.entrySet()).thenReturn(baseEntries());
 
-    SortedSet<Map.Entry<String, Object>> entries =
-        DerivedExecutionProfile.without(base, OPTION).entrySet();
+    assertThat(DerivedExecutionProfile.without(base, customOption).entrySet())
+        .containsExactly(new AbstractMap.SimpleEntry<>("other.option", "from base"));
+  }
 
-    assertThat(entries).contains(new AbstractMap.SimpleEntry<>("test.option", "from base"));
+  @Test
+  public void should_preserve_removal_when_deriving_again_and_allow_restoration() {
+    when(base.entrySet()).thenReturn(baseEntries());
+    DriverExecutionProfile first = DerivedExecutionProfile.with(base, OPTION, "first");
+    DriverExecutionProfile removed = first.without(OPTION).withString(OTHER_OPTION, "other");
+    SortedSet<Map.Entry<String, Object>> removedEntries = removed.entrySet();
+    DriverExecutionProfile restored = removed.withString(OPTION, "restored");
+
+    assertThat(removedEntries)
+        .containsExactly(new AbstractMap.SimpleEntry<>("other.option", "other"));
+    assertThat(restored.entrySet())
+        .containsExactly(
+            new AbstractMap.SimpleEntry<>("other.option", "other"),
+            new AbstractMap.SimpleEntry<>("test.option", "restored"));
+    assertThat(restored.entrySet())
+        .extracting(Map.Entry::getValue)
+        .containsExactly("other", "restored");
+    assertThat(first.entrySet())
+        .extracting(Map.Entry::getValue)
+        .containsExactly("from base", "first");
+    assertThat(removed.entrySet()).isEqualTo(removedEntries);
+    assertThatThrownBy(removedEntries::clear).isInstanceOf(UnsupportedOperationException.class);
   }
 
   private static SortedSet<Map.Entry<String, Object>> baseEntries() {
