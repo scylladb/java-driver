@@ -21,11 +21,15 @@ import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.cql.PrepareRequest;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
+import com.datastax.oss.driver.api.core.metadata.Node;
 import com.datastax.oss.driver.api.core.session.throttling.RequestThrottler;
 import com.datastax.oss.driver.api.core.type.DataTypes;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
@@ -119,6 +123,43 @@ public class CqlPrepareAsyncProcessorTest {
       assertThatStage(result).isFailed(error -> assertThat(error).isSameAs(failure));
       assertThatStage(concurrent.get()).isFailed(error -> assertThat(error).isSameAs(failure));
       assertThat(cache.getIfPresent(request)).isNull();
+    }
+  }
+
+  @Test
+  public void should_fail_cached_waiters_when_registration_cleanup_also_fails() {
+    RequestHandlerTestHarness.Builder builder = RequestHandlerTestHarness.builder();
+    builder.customBehavior(mock(Node.class));
+    try (RequestHandlerTestHarness harness = builder.build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      RuntimeException failure = new RuntimeException("registration failed");
+      RuntimeException cleanupFailure = new RuntimeException("cleanup failed");
+      AtomicReference<CompletionStage<PreparedStatement>> concurrent = new AtomicReference<>();
+      AtomicReference<CqlPrepareHandler> handler = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                CqlPrepareHandler admitted = invocation.getArgument(0);
+                handler.set(admitted);
+                concurrent.set(
+                    processor.process(request, harness.getSession(), harness.getContext(), "test"));
+                admitted.onThrottleReady(false);
+                throw failure;
+              })
+          .when(throttler)
+          .register(any());
+      doThrow(cleanupFailure).when(throttler).signalError(any(), any());
+
+      CompletionStage<PreparedStatement> result =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThatStage(result).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThatStage(concurrent.get()).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThat(cache.getIfPresent(request)).isNull();
+      verify(throttler, times(1)).signalError(handler.get(), failure);
+      handler.get().onThrottleReady(true);
+      verify(throttler, times(1)).signalError(handler.get(), failure);
     }
   }
 

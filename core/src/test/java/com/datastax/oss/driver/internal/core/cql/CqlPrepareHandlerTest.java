@@ -322,6 +322,38 @@ public class CqlPrepareHandlerTest {
   }
 
   @Test
+  public void should_propagate_fatal_registration_cleanup_failure() {
+    RequestHandlerTestHarness.Builder builder = RequestHandlerTestHarness.builder();
+    builder.customBehavior(node1);
+    try (RequestHandlerTestHarness harness = builder.build()) {
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      RuntimeException failure = new RuntimeException("registration failed");
+      AssertionError cleanupFailure = new AssertionError("cleanup failed");
+      AtomicReference<CqlPrepareHandler> request = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                CqlPrepareHandler handler = invocation.getArgument(0);
+                request.set(handler);
+                handler.onThrottleReady(false);
+                throw failure;
+              })
+          .when(throttler)
+          .register(any());
+      doThrow(cleanupFailure).when(throttler).signalError(any(), any());
+
+      assertThatThrownBy(
+              () ->
+                  new CqlPrepareHandler(
+                      PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test"))
+          .isSameAs(cleanupFailure);
+      assertThatStage(request.get().handle())
+          .isFailed(error -> assertThat(error).isSameAs(failure));
+      verify(throttler).signalError(request.get(), failure);
+    }
+  }
+
+  @Test
   public void should_propagate_fatal_registration_failure() {
     try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
       RequestThrottler throttler = mock(RequestThrottler.class);
