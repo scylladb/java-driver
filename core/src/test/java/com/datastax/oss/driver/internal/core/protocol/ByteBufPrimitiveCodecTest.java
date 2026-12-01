@@ -230,14 +230,15 @@ public class ByteBufPrimitiveCodecTest {
 
   @Test
   public void should_reject_truncated_bytes_before_copying() {
-    ByteBuf source = spy(ByteBufs.wrap(0x00, 0x00, 0x00, 0x04, 0xca, 0xfe));
+    ByteBuf original = ByteBufs.wrap(0x00, 0x00, 0x00, 0x04, 0xca, 0xfe);
+    ByteBuf source = spy(original);
     try {
       assertThatThrownBy(() -> codec.readBytes(source))
           .isInstanceOf(IndexOutOfBoundsException.class);
       verify(source, never()).readBytes(any(byte[].class));
       assertThat(source.readerIndex()).isEqualTo(4);
     } finally {
-      source.release();
+      original.release();
     }
   }
 
