@@ -21,6 +21,20 @@
     },
     "ignore": [
       {
+        "regex": true,
+        "code": "java\\.annotation\\.removed",
+        "old": "parameter\\ com\\.datastax\\.oss\\.driver\\.api\\.core\\.cql\\.BatchStatementBuilder\\ com\\.datastax\\.oss\\.driver\\.api\\.core\\.cql\\.BatchStatementBuilder::setKeyspace\\(===(?:com\\.datastax\\.oss\\.driver\\.api\\.core\\.CqlIdentifier|java\\.lang\\.String)===\\)",
+        "annotation": "@edu\\.umd\\.cs\\.findbugs\\.annotations\\.NonNull",
+        "justification": "Both batch builder setters accept null to clear an explicit keyspace and restore child inference."
+      },
+      {
+        "regex": true,
+        "code": "java\\.annotation\\.added",
+        "old": "parameter\\ com\\.datastax\\.oss\\.driver\\.api\\.core\\.cql\\.BatchStatementBuilder\\ com\\.datastax\\.oss\\.driver\\.api\\.core\\.cql\\.BatchStatementBuilder::setKeyspace\\(===(?:com\\.datastax\\.oss\\.driver\\.api\\.core\\.CqlIdentifier|java\\.lang\\.String)===\\)",
+        "annotation": "@edu\\.umd\\.cs\\.findbugs\\.annotations\\.Nullable",
+        "justification": "Both batch builder setters accept null to clear an explicit keyspace and restore child inference."
+      },
+      {
         "code": "java.method.removed",
         "old": "method com.datastax.oss.driver.api.core.cql.BatchStatementBuilder com.datastax.oss.driver.api.core.cql.BatchStatementBuilder::withKeyspace(com.datastax.oss.driver.api.core.CqlIdentifier)",
         "justification": "JAVA-2164: Rename statement builder methods to setXxx"
