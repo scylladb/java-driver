@@ -26,6 +26,7 @@ import com.datastax.oss.driver.api.core.loadbalancing.NodeDistanceEvaluator;
 import com.datastax.oss.driver.api.core.metadata.Node;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.util.Collections;
 import java.util.function.Predicate;
 import org.junit.Test;
 
@@ -149,7 +150,47 @@ public class ProgrammaticArgumentsTest {
     assertThat(arguments.getNodeDistanceEvaluators())
         .containsOnlyKeys("p")
         .containsEntry("p", local);
-    assertThat(arguments.getNodeFilters()).containsOnlyKeys("p").containsEntry("p", exclude);
+    assertThat(arguments.getNodeFilters()).isEmpty();
+  }
+
+  @Test
+  public void should_clear_only_overridden_filters_in_bulk_evaluator_setter() {
+    ProgrammaticArguments.Builder builder =
+        ProgrammaticArguments.builder()
+            .withNodeFilters(ImmutableMap.of("p", exclude, "q", include, "untouched", include));
+    ProgrammaticArguments first = builder.build();
+    ProgrammaticArguments second =
+        builder.withNodeDistanceEvaluators(ImmutableMap.of("p", local, "q", remote)).build();
+
+    assertThat(second.getNodeFilters())
+        .containsOnlyKeys("untouched")
+        .containsEntry("untouched", include);
+    assertThat(second.getNodeDistanceEvaluators())
+        .containsEntry("p", local)
+        .containsEntry("q", remote);
+    assertThat(first.getNodeFilters()).containsOnlyKeys("p", "q", "untouched");
+    ProgrammaticArguments third = builder.withNodeFilter("p", exclude).build();
+    assertThat(third.getNodeFilters().keySet()).containsExactly("untouched", "p");
+    assertThat(third.getNodeDistanceEvaluators().get("p").evaluateDistance(null, "dc"))
+        .isEqualTo(NodeDistance.IGNORED);
+    assertThat(second.getNodeFilters()).containsOnlyKeys("untouched");
+  }
+
+  @Test
+  public void should_preserve_filter_when_rejecting_null_replacement() {
+    ProgrammaticArguments.Builder builder =
+        ProgrammaticArguments.builder().withNodeFilter("p", exclude);
+
+    assertThatThrownBy(() -> builder.withNodeFilter("p", null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> builder.withNodeFilters(Collections.singletonMap("p", null)))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> builder.withNodeDistanceEvaluator("p", null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(
+            () -> builder.withNodeDistanceEvaluators(Collections.singletonMap("p", null)))
+        .isInstanceOf(NullPointerException.class);
+    assertThat(builder.build().getNodeFilters()).containsOnlyKeys("p").containsEntry("p", exclude);
   }
 
   @Test
