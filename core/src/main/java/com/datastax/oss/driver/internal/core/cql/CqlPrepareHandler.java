@@ -73,6 +73,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -100,6 +101,7 @@ public class CqlPrepareHandler implements Throttled {
   private final Boolean prepareOnAllNodes;
   private final DriverExecutionProfile executionProfile;
   private final AtomicBoolean throttlerReleased = new AtomicBoolean();
+  private final AtomicBoolean registrationComplete = new AtomicBoolean();
   private volatile boolean admitted;
   private volatile InitialPrepareCallback initialCallback;
 
@@ -112,6 +114,15 @@ public class CqlPrepareHandler implements Throttled {
       DefaultSession session,
       InternalDriverContext context,
       String sessionLogPrefix) {
+    this(request, session, context, sessionLogPrefix, new CompletableFuture<>());
+  }
+
+  CqlPrepareHandler(
+      PrepareRequest request,
+      DefaultSession session,
+      InternalDriverContext context,
+      String sessionLogPrefix,
+      CompletableFuture<PreparedStatement> result) {
 
     this.startTimeNanos = System.nanoTime();
     this.logPrefix = sessionLogPrefix + "|" + this.hashCode();
@@ -126,15 +137,15 @@ public class CqlPrepareHandler implements Throttled {
             .getLoadBalancingPolicyWrapper()
             .newQueryPlan(request, executionProfile.getName(), session);
 
-    this.result = new CompletableFuture<>();
+    this.throttler = context.getRequestThrottler();
+    // Share the cached result so a fatal construction cleanup cannot replace its original outcome.
+    this.result = result;
     this.result.exceptionally(
         t -> {
           try {
             if (t instanceof CancellationException) {
               cancelTimeout();
-              if (throttlerReleased.compareAndSet(false, true)) {
-                context.getRequestThrottler().signalCancel(this);
-              }
+              releaseThrottler(t);
             }
           } catch (Throwable t2) {
             Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, t2);
@@ -147,13 +158,50 @@ public class CqlPrepareHandler implements Throttled {
     this.scheduledTimeout = scheduleTimeout(timeout);
     this.prepareOnAllNodes = executionProfile.getBoolean(DefaultDriverOption.PREPARE_ON_ALL_NODES);
 
-    this.throttler = context.getRequestThrottler();
-    this.throttler.register(this);
+    if (result.isDone()) {
+      cancelTimeout();
+      return;
+    }
+    try {
+      try {
+        this.throttler.register(this);
+        registrationComplete.set(true);
+      } catch (Throwable t) {
+        // Before admission, the registration gate prevents an unowned release. Leave the release
+        // available in case the throttler invokes a pending admission after register() throws.
+        if (result.isDone() && !(t instanceof java.lang.Error)) {
+          result.whenComplete(
+              (ignored, requestError) -> {
+                if (requestError != t) {
+                  Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, t);
+                }
+              });
+        }
+        setFinalError(t);
+        if (t instanceof java.lang.Error) {
+          throw (java.lang.Error) t;
+        }
+      }
+      if (result.isDone()) {
+        cancelTimeout();
+        releaseThrottlerForCompletedResult();
+      }
+    } catch (Throwable cleanupFailure) {
+      if (cleanupFailure instanceof java.lang.Error) {
+        throw (java.lang.Error) cleanupFailure;
+      }
+      // Return the failed handler so the processor can notify cached waiters and evict it.
+      Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, cleanupFailure);
+    }
   }
 
   @Override
   public void onThrottleReady(boolean wasDelayed) {
     admitted = true;
+    if (result.isDone()) {
+      releaseThrottlerForCompletedResult();
+      return;
+    }
     try {
       if (wasDelayed) {
         session
@@ -305,9 +353,7 @@ public class CqlPrepareHandler implements Throttled {
 
     // Return the initial permit before all-node preparation completes. A later failure or
     // cancellation must not return it again while the public result is still pending.
-    if (throttlerReleased.compareAndSet(false, true)) {
-      throttler.signalSuccess(this);
-    }
+    releaseThrottler(null);
 
     DefaultPreparedStatement preparedStatement =
         Conversions.toPreparedStatement(response, request, context, channel.getLwtInfo());
@@ -386,6 +432,9 @@ public class CqlPrepareHandler implements Throttled {
 
   @Override
   public void onThrottleFailure(@NonNull RequestThrottlingException error) {
+    if (!admitted) {
+      throttlerReleased.set(true);
+    }
     DriverExecutionProfile executionProfile =
         Conversions.resolveExecutionProfile(initialRequest, context);
     session
@@ -394,31 +443,55 @@ public class CqlPrepareHandler implements Throttled {
     setFinalError(error);
   }
 
+  private void releaseThrottlerForCompletedResult() {
+    Throwable error = null;
+    try {
+      result.getNow(null);
+    } catch (CompletionException e) {
+      error = e.getCause();
+    } catch (CancellationException e) {
+      error = e;
+    }
+    releaseThrottler(error);
+  }
+
+  private void releaseThrottler(@Nullable Throwable error) {
+    if (!admitted && !registrationComplete.get()) {
+      // As in CqlRequestHandler (#1228), defer release until admission or register() returning
+      // proves ownership. Claim the release only afterwards so either path can retry it.
+      return;
+    }
+    if (!throttlerReleased.compareAndSet(false, true)) {
+      return;
+    }
+    if (error instanceof DriverTimeoutException) {
+      throttler.signalTimeout(this);
+    } else if (error instanceof CancellationException || !admitted) {
+      throttler.signalCancel(this);
+    } else if (error == null) {
+      throttler.signalSuccess(this);
+    } else {
+      try {
+        throttler.signalError(this, error);
+      } catch (Throwable cleanupFailure) {
+        if (error instanceof java.lang.Error) {
+          if (cleanupFailure != error) {
+            error.addSuppressed(cleanupFailure);
+          }
+          throw (java.lang.Error) error;
+        }
+        throw cleanupFailure;
+      }
+    }
+  }
+
   private void setFinalError(Throwable error) {
     if (result.completeExceptionally(error)) {
       cancelTimeout();
       if (initialCallback != null) {
         initialCallback.cancel();
       }
-      if (!throttlerReleased.compareAndSet(false, true)) {
-        return;
-      }
-      if (error instanceof DriverTimeoutException) {
-        throttler.signalTimeout(this);
-      } else if (!(error instanceof CancellationException)
-          && (admitted || !(error instanceof RequestThrottlingException))) {
-        try {
-          throttler.signalError(this, error);
-        } catch (Throwable cleanupFailure) {
-          if (error instanceof java.lang.Error) {
-            if (cleanupFailure != error) {
-              error.addSuppressed(cleanupFailure);
-            }
-            throw (java.lang.Error) error;
-          }
-          throw cleanupFailure;
-        }
-      }
+      releaseThrottler(error);
     }
   }
 

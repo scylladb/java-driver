@@ -23,6 +23,7 @@ import static com.datastax.oss.driver.internal.core.cql.CqlRequestHandlerTestBas
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.AllNodesFailedException;
+import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.datastax.oss.driver.api.core.NodeUnavailableException;
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
@@ -61,6 +63,9 @@ import com.datastax.oss.protocol.internal.response.result.Prepared;
 import com.datastax.oss.protocol.internal.response.result.RawType;
 import com.datastax.oss.protocol.internal.response.result.RowsMetadata;
 import com.datastax.oss.protocol.internal.util.Bytes;
+import io.netty.util.Timeout;
+import io.netty.util.Timer;
+import io.netty.util.TimerTask;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
 import io.netty.util.concurrent.ImmediateEventExecutor;
@@ -68,6 +73,7 @@ import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
@@ -90,6 +96,382 @@ public class CqlPrepareHandlerTest {
   @Before
   public void setup() {
     MockitoAnnotations.initMocks(this);
+  }
+
+  @Test
+  public void should_defer_timeout_and_cancellation_until_prepare_is_enqueued() throws Exception {
+    for (boolean cancel : new boolean[] {false, true}) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        when(harness.defaultProfile.getInt(
+                DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+            .thenReturn(1);
+        when(harness.defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+            .thenReturn(1);
+        ConcurrencyLimitingRequestThrottler throttler =
+            spy(new ConcurrencyLimitingRequestThrottler(harness.getContext()));
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        Throttled blocker = mock(Throttled.class);
+        throttler.register(blocker);
+        doAnswer(
+                invocation -> {
+                  CqlPrepareHandler handler = invocation.getArgument(0);
+                  completePrepare(harness, handler, cancel);
+                  verify(throttler, never()).signalTimeout(handler);
+                  verify(throttler, never()).signalCancel(handler);
+                  invocation.callRealMethod();
+                  assertThat(throttler.getQueueSize()).isEqualTo(1);
+                  return null;
+                })
+            .when(throttler)
+            .register(any(CqlPrepareHandler.class));
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+
+        assertThat(throttler.getQueueSize()).isZero();
+        verifyPrepareRelease(throttler, handler, cancel);
+        Throttled probe = mock(Throttled.class);
+        throttler.register(probe);
+        verify(probe, never()).onThrottleReady(anyBoolean());
+        throttler.signalSuccess(blocker);
+        verify(probe).onThrottleReady(true);
+        throttler.signalSuccess(probe);
+      }
+    }
+  }
+
+  @Test
+  public void should_release_timeout_and_cancellation_at_admission_before_register_returns()
+      throws Exception {
+    for (boolean cancel : new boolean[] {false, true}) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        RequestThrottler throttler = mock(RequestThrottler.class);
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        doAnswer(
+                invocation -> {
+                  CqlPrepareHandler handler = invocation.getArgument(0);
+                  completePrepare(harness, handler, cancel);
+                  verify(throttler, never()).signalTimeout(handler);
+                  verify(throttler, never()).signalCancel(handler);
+                  handler.onThrottleReady(false);
+                  verifyPrepareRelease(throttler, handler, cancel);
+                  return null;
+                })
+            .when(throttler)
+            .register(any());
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+        handler.onThrottleReady(true);
+        verifyPrepareRelease(throttler, handler, cancel);
+      }
+    }
+  }
+
+  @Test
+  public void should_not_release_rejected_prepare_after_timeout_or_cancellation() throws Exception {
+    for (boolean cancel : new boolean[] {false, true}) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        when(harness.defaultProfile.getInt(
+                DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+            .thenReturn(1);
+        when(harness.defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+            .thenReturn(0);
+        ConcurrencyLimitingRequestThrottler throttler =
+            spy(new ConcurrencyLimitingRequestThrottler(harness.getContext()));
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        Throttled blocker = mock(Throttled.class);
+        throttler.register(blocker);
+        doAnswer(
+                invocation -> {
+                  CqlPrepareHandler handler = invocation.getArgument(0);
+                  completePrepare(harness, handler, cancel);
+                  return invocation.callRealMethod();
+                })
+            .when(throttler)
+            .register(any(CqlPrepareHandler.class));
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+        verify(throttler, never()).signalTimeout(handler);
+        verify(throttler, never()).signalCancel(handler);
+        verify(throttler, never()).signalError(eq(handler), any());
+        Throttled probe = mock(Throttled.class);
+        throttler.register(probe);
+        verify(probe, never()).onThrottleReady(anyBoolean());
+        throttler.signalSuccess(blocker);
+      }
+    }
+  }
+
+  @Test
+  public void should_handle_timeout_before_timer_handle_and_throttler_are_assigned()
+      throws Exception {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      Timer timer = mock(Timer.class);
+      Timeout timeout = mock(Timeout.class);
+      doAnswer(
+              invocation -> {
+                TimerTask task = invocation.getArgument(0);
+                task.run(timeout);
+                return timeout;
+              })
+          .when(timer)
+          .newTimeout(any(), anyLong(), any(TimeUnit.class));
+      when(harness.nettyOptions.getTimer()).thenReturn(timer);
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+
+      CqlPrepareHandler handler =
+          new CqlPrepareHandler(
+              PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+
+      assertThatStage(handler.handle())
+          .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+      verify(throttler, never()).register(any());
+      verify(throttler, never()).signalTimeout(any());
+      verify(throttler, never()).signalCancel(any());
+      verify(timeout).cancel();
+    }
+  }
+
+  @Test
+  public void should_preserve_registration_failure_without_releasing_an_unowned_prepare()
+      throws Exception {
+    for (boolean admitted : new boolean[] {false, true}) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        RequestThrottler throttler = mock(RequestThrottler.class);
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        RuntimeException failure = new RuntimeException("registration failed");
+        AtomicReference<CqlPrepareHandler> request = new AtomicReference<>();
+        doAnswer(
+                invocation -> {
+                  CqlPrepareHandler handler = invocation.getArgument(0);
+                  request.set(handler);
+                  completePrepare(harness, handler, false);
+                  if (admitted) {
+                    handler.onThrottleReady(false);
+                  }
+                  throw failure;
+                })
+            .when(throttler)
+            .register(any());
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+        assertThat(handler).isSameAs(request.get());
+        assertThatStage(handler.handle())
+            .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+        verify(throttler, times(admitted ? 1 : 0)).signalTimeout(request.get());
+      }
+    }
+  }
+
+  @Test
+  public void should_complete_result_when_registration_fails() {
+    for (boolean admitted : new boolean[] {false, true}) {
+      RequestHandlerTestHarness.Builder builder = RequestHandlerTestHarness.builder();
+      builder.customBehavior(node1);
+      try (RequestHandlerTestHarness harness = builder.build()) {
+        RequestThrottler throttler = mock(RequestThrottler.class);
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        RuntimeException failure = new RuntimeException("registration failed");
+        doAnswer(
+                invocation -> {
+                  CqlPrepareHandler handler = invocation.getArgument(0);
+                  if (admitted) {
+                    handler.onThrottleReady(false);
+                  }
+                  throw failure;
+                })
+            .when(throttler)
+            .register(any());
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+
+        assertThatStage(handler.handle()).isFailed(error -> assertThat(error).isSameAs(failure));
+        verify(throttler, times(admitted ? 1 : 0)).signalError(handler, failure);
+        verify(throttler, never()).signalTimeout(any());
+        verify(throttler, never()).signalCancel(any());
+      }
+    }
+  }
+
+  @Test
+  public void should_release_prepare_admitted_after_registration_failure() {
+    for (boolean timedOut : new boolean[] {false, true}) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        RequestThrottler throttler = mock(RequestThrottler.class);
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        RuntimeException failure = new RuntimeException("registration failed");
+        doAnswer(
+                invocation -> {
+                  if (timedOut) {
+                    completePrepare(harness, invocation.getArgument(0), false);
+                  }
+                  throw failure;
+                })
+            .when(throttler)
+            .register(any());
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+
+        verify(throttler, never()).signalError(any(), any());
+        verify(throttler, never()).signalTimeout(any());
+        handler.onThrottleReady(true);
+        handler.onThrottleReady(true);
+        if (timedOut) {
+          verify(throttler).signalTimeout(handler);
+          assertThatStage(handler.handle())
+              .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+        } else {
+          verify(throttler).signalError(handler, failure);
+          assertThatStage(handler.handle()).isFailed(error -> assertThat(error).isSameAs(failure));
+        }
+        verify(throttler, never()).signalCancel(any());
+      }
+    }
+  }
+
+  @Test
+  public void should_propagate_fatal_timeout_cleanup_failure_after_registration() throws Exception {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      CqlPrepareHandler handler =
+          new CqlPrepareHandler(
+              PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+      AssertionError failure = new AssertionError("next request failed");
+      doThrow(failure).when(throttler).signalTimeout(handler);
+      Timeout timeout = harness.nextScheduledTimeout();
+
+      assertThatThrownBy(() -> timeout.task().run(timeout)).isSameAs(failure);
+      assertThatStage(handler.handle())
+          .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+      verify(throttler).signalTimeout(handler);
+    }
+  }
+
+  @Test
+  public void should_propagate_fatal_registration_cleanup_failure() {
+    RequestHandlerTestHarness.Builder builder = RequestHandlerTestHarness.builder();
+    builder.customBehavior(node1);
+    try (RequestHandlerTestHarness harness = builder.build()) {
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      RuntimeException failure = new RuntimeException("registration failed");
+      AssertionError cleanupFailure = new AssertionError("cleanup failed");
+      AtomicReference<CqlPrepareHandler> request = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                CqlPrepareHandler handler = invocation.getArgument(0);
+                request.set(handler);
+                handler.onThrottleReady(false);
+                throw failure;
+              })
+          .when(throttler)
+          .register(any());
+      doThrow(cleanupFailure).when(throttler).signalError(any(), any());
+
+      assertThatThrownBy(
+              () ->
+                  new CqlPrepareHandler(
+                      PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test"))
+          .isSameAs(cleanupFailure);
+      assertThatStage(request.get().handle())
+          .isFailed(error -> assertThat(error).isSameAs(failure));
+      verify(throttler).signalError(request.get(), failure);
+    }
+  }
+
+  @Test
+  public void should_propagate_fatal_deferred_cleanup_failure_after_registration() {
+    for (boolean admitBeforeReturn : new boolean[] {false, true}) {
+      for (boolean cancel : new boolean[] {false, true}) {
+        try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+          RequestThrottler throttler = mock(RequestThrottler.class);
+          when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+          AssertionError failure = new AssertionError("cleanup failed");
+          AtomicReference<CqlPrepareHandler> request = new AtomicReference<>();
+          doAnswer(
+                  invocation -> {
+                    CqlPrepareHandler handler = invocation.getArgument(0);
+                    request.set(handler);
+                    completePrepare(harness, handler, cancel);
+                    if (admitBeforeReturn) {
+                      handler.onThrottleReady(false);
+                    }
+                    return null;
+                  })
+              .when(throttler)
+              .register(any());
+          doThrow(failure).when(throttler).signalTimeout(any());
+          doThrow(failure).when(throttler).signalCancel(any());
+
+          assertThatThrownBy(
+                  () ->
+                      new CqlPrepareHandler(
+                          PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test"))
+              .isSameAs(failure);
+          verifyPrepareRelease(throttler, request.get(), cancel);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void should_propagate_fatal_registration_failure() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      AssertionError failure = new AssertionError("registration failed");
+      AtomicReference<CqlPrepareHandler> request = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                request.set(invocation.getArgument(0));
+                throw failure;
+              })
+          .when(throttler)
+          .register(any());
+
+      assertThatThrownBy(
+              () ->
+                  new CqlPrepareHandler(
+                      PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test"))
+          .isSameAs(failure);
+      assertThatStage(request.get().handle())
+          .isFailed(error -> assertThat(error).isSameAs(failure));
+      verify(throttler, never()).signalError(any(), any());
+    }
+  }
+
+  private static void completePrepare(
+      RequestHandlerTestHarness harness, CqlPrepareHandler handler, boolean cancel)
+      throws Exception {
+    if (cancel) {
+      handler.handle().cancel(false);
+      assertThat(handler.handle()).isCancelled();
+      assertThat(harness.nextScheduledTimeout().isCancelled()).isTrue();
+    } else {
+      Timeout timeout = harness.nextScheduledTimeout();
+      timeout.task().run(timeout);
+      assertThatStage(handler.handle())
+          .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+    }
+  }
+
+  private static void verifyPrepareRelease(
+      RequestThrottler throttler, CqlPrepareHandler handler, boolean cancel) {
+    verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler);
+    verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler);
   }
 
   @Test
