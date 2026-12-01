@@ -18,6 +18,7 @@
 package com.datastax.oss.driver.internal.core.ssl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -33,6 +34,8 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.UnrecoverableKeyException;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.X509ExtendedKeyManager;
@@ -54,7 +57,8 @@ public class ReloadingKeyManagerFactoryPasswordTest {
   }
 
   @Test
-  public void should_reload_without_keystore_password() throws Exception {
+  public void should_reload_changed_store_and_skip_unchanged_store_without_password()
+      throws Exception {
     Path path = temporaryFolder.newFile().toPath();
     writeCertificateStore(path, "first", "changeit");
     try (ReloadingKeyManagerFactory factory =
@@ -70,6 +74,7 @@ public class ReloadingKeyManagerFactoryPasswordTest {
       assertThat(delegate.get()).isNotSameAs(original);
 
       Object reloaded = delegate.get();
+      // Unchanged bytes take the digest short-circuit; the changed-store reload is checked above.
       factory.reload();
       assertThat(delegate.get()).isSameAs(reloaded);
     }
@@ -82,6 +87,69 @@ public class ReloadingKeyManagerFactoryPasswordTest {
     try (ReloadingKeyManagerFactory factory =
         ReloadingKeyManagerFactory.create(path, "", Optional.empty())) {
       assertThat(factory.getKeyManagers()).hasSize(1);
+    }
+  }
+
+  @Test
+  public void should_reject_omitted_password_when_pkcs12_private_key_chain_is_unavailable()
+      throws Exception {
+    Path path = temporaryFolder.newFile().toPath();
+    writePrivateKeyStore(path, "PKCS12", "");
+    assertThatThrownBy(() -> ReloadingKeyManagerFactory.create(path, null, Optional.empty()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("password");
+  }
+
+  @Test
+  public void should_load_private_keys_with_explicit_empty_password() throws Exception {
+    for (String type : new String[] {"JKS", "PKCS12"}) {
+      Path path = temporaryFolder.newFile().toPath();
+      writePrivateKeyStore(path, type, "");
+      try (ReloadingKeyManagerFactory factory =
+          ReloadingKeyManagerFactory.create(path, "", Optional.empty())) {
+        assertClientIdentity((X509ExtendedKeyManager) factory.getKeyManagers()[0]);
+      }
+    }
+  }
+
+  @Test
+  public void should_load_private_keys_with_configured_password() throws Exception {
+    for (String type : new String[] {"JKS", "PKCS12"}) {
+      Path path = temporaryFolder.newFile().toPath();
+      writePrivateKeyStore(path, type, "changeit");
+      try (ReloadingKeyManagerFactory factory =
+          ReloadingKeyManagerFactory.create(path, "changeit", Optional.empty())) {
+        assertClientIdentity((X509ExtendedKeyManager) factory.getKeyManagers()[0]);
+      }
+    }
+  }
+
+  @Test
+  public void should_reject_omitted_password_for_protected_private_keys() throws Exception {
+    for (String type : new String[] {"JKS", "PKCS12"}) {
+      Path path = temporaryFolder.newFile().toPath();
+      writePrivateKeyStore(path, type, "changeit");
+      assertThatThrownBy(() -> ReloadingKeyManagerFactory.create(path, null, Optional.empty()))
+          .isInstanceOfAny(UnrecoverableKeyException.class, IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  public void should_retain_previous_manager_when_omitted_password_hides_reloaded_key_chain()
+      throws Exception {
+    Path path = temporaryFolder.newFile().toPath();
+    writeCertificateStore(path, "first", "changeit");
+    try (ReloadingKeyManagerFactory factory =
+        ReloadingKeyManagerFactory.create(path, null, Optional.empty())) {
+      X509ExtendedKeyManager manager = (X509ExtendedKeyManager) factory.getKeyManagers()[0];
+      Field delegateField = manager.getClass().getDeclaredField("delegate");
+      delegateField.setAccessible(true);
+      AtomicReference<?> delegate = (AtomicReference<?>) delegateField.get(manager);
+      Object original = delegate.get();
+
+      writePrivateKeyStore(path, "PKCS12", "");
+      factory.reload();
+      assertThat(delegate.get()).isSameAs(original);
     }
   }
 
@@ -120,5 +188,30 @@ public class ReloadingKeyManagerFactoryPasswordTest {
     try (OutputStream output = Files.newOutputStream(path)) {
       store.store(output, password.toCharArray());
     }
+  }
+
+  private static void writePrivateKeyStore(Path path, String type, String password)
+      throws Exception {
+    KeyStore source = KeyStore.getInstance("JKS");
+    char[] originalPassword = ReloadingKeyManagerFactoryTest.CERTSTORE_PASSWORD.toCharArray();
+    try (InputStream input =
+        Files.newInputStream(ReloadingKeyManagerFactoryTest.ORIGINAL_CLIENT_KEYSTORE_PATH)) {
+      source.load(input, originalPassword);
+    }
+    String alias = source.aliases().nextElement();
+    PrivateKey key = (PrivateKey) source.getKey(alias, originalPassword);
+    KeyStore store = KeyStore.getInstance(type);
+    store.load(null, null);
+    store.setKeyEntry("client", key, password.toCharArray(), source.getCertificateChain(alias));
+    try (OutputStream output = Files.newOutputStream(path)) {
+      store.store(output, password.toCharArray());
+    }
+  }
+
+  private static void assertClientIdentity(X509ExtendedKeyManager manager) {
+    assertThat(manager.getClientAliases("RSA", null)).containsExactly("client");
+    assertThat(manager.chooseClientAlias(new String[] {"RSA"}, null, null)).isEqualTo("client");
+    assertThat(manager.getCertificateChain("client")).isNotEmpty();
+    assertThat(manager.getPrivateKey("client")).isNotNull();
   }
 }

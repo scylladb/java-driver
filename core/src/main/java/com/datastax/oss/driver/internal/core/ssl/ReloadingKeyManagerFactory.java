@@ -36,6 +36,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -78,14 +79,14 @@ public class ReloadingKeyManagerFactory extends KeyManagerFactory implements Aut
       throws UnrecoverableKeyException, KeyStoreException, NoSuchAlgorithmException,
           CertificateException, IOException {
     KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-    char[] password = keystorePassword == null ? null : keystorePassword.toCharArray();
 
     KeyStore ks;
     try (InputStream ksf = Files.newInputStream(keystorePath)) {
       ks = KeyStore.getInstance(KEYSTORE_TYPE);
-      ks.load(ksf, password);
+      ks.load(ksf, keystorePassword == null ? null : keystorePassword.toCharArray());
     }
-    kmf.init(ks, password);
+    checkKeyChains(ks, keystorePassword);
+    kmf.init(ks, keystorePassword == null ? null : keystorePassword.toCharArray());
 
     ReloadingKeyManagerFactory reloadingKeyManagerFactory = new ReloadingKeyManagerFactory(kmf);
     reloadingKeyManagerFactory.start(keystorePath, keystorePassword, reloadInterval);
@@ -165,16 +166,25 @@ public class ReloadingKeyManagerFactory extends KeyManagerFactory implements Aut
     }
 
     final KeyStore keyStore = KeyStore.getInstance(KEYSTORE_TYPE);
-    char[] password = keystorePassword == null ? null : keystorePassword.toCharArray();
     try (InputStream inputStream = new ByteArrayInputStream(keyStoreBytes)) {
-      keyStore.load(inputStream, password);
+      keyStore.load(inputStream, keystorePassword == null ? null : keystorePassword.toCharArray());
     }
+    checkKeyChains(keyStore, keystorePassword);
     KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-    kmf.init(keyStore, password);
+    kmf.init(keyStore, keystorePassword == null ? null : keystorePassword.toCharArray());
     logger.info("Detected updates to KeyStore file {}", keystorePath);
 
     this.spi.keyManager.set((X509ExtendedKeyManager) kmf.getKeyManagers()[0]);
     this.lastDigest = newDigest;
+  }
+
+  /** Reject key entries whose certificate chains were skipped when the password was omitted. */
+  private static void checkKeyChains(KeyStore ks, String password) throws KeyStoreException {
+    for (String alias : Collections.list(ks.aliases())) {
+      if (password == null && ks.isKeyEntry(alias) && ks.getCertificateChain(alias) == null) {
+        throw new IllegalArgumentException("Keystore password is required for key entries");
+      }
+    }
   }
 
   @Override
