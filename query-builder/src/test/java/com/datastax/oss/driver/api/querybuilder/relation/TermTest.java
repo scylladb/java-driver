@@ -19,7 +19,6 @@ package com.datastax.oss.driver.api.querybuilder.relation;
 
 import static com.datastax.oss.driver.api.querybuilder.Assertions.assertThat;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.add;
-import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.currentDate;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.currentTime;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.currentTimeUuid;
@@ -33,7 +32,6 @@ import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.negate;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.now;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.raw;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.remainder;
-import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.selectFrom;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.subtract;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.toDate;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.toTimestamp;
@@ -49,6 +47,7 @@ import com.datastax.oss.driver.api.core.type.TupleType;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import com.datastax.oss.driver.api.core.type.codec.CodecNotFoundException;
 import com.datastax.oss.driver.api.querybuilder.CharsetCodec;
+import com.datastax.oss.driver.api.querybuilder.QueryBuilder;
 import com.datastax.oss.driver.internal.core.type.UserDefinedTypeBuilder;
 import com.datastax.oss.driver.shaded.guava.common.base.Charsets;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
@@ -74,16 +73,17 @@ public class TermTest {
 
   @Test
   public void should_separate_subtraction_from_negative_terms() {
-    assertThat(subtract(bindMarker(), negate(bindMarker()))).hasCql("?- -?");
+    assertThat(subtract(QueryBuilder.bindMarker(), negate(QueryBuilder.bindMarker())))
+        .hasCql("?- -?");
     assertThat(subtract(literal(5), literal(-1))).hasCql("5- -1");
     assertThat(subtract(raw("a"), raw("-b"))).hasCql("a- -b");
     assertThat(
-            selectFrom("t")
+            QueryBuilder.selectFrom("t")
                 .all()
                 .whereColumn("a")
                 .isEqualTo(subtract(literal(5), literal(-1)))
                 .whereColumn("b")
-                .isEqualTo(bindMarker())
+                .isEqualTo(QueryBuilder.bindMarker())
                 .limit(10))
         .hasCql("SELECT * FROM t WHERE a=5- -1 AND b=? LIMIT 10");
   }
