@@ -97,6 +97,24 @@ public class ExponentialReconnectionPolicyTest {
   }
 
   @Test
+  public void should_saturate_when_positive_jitter_exceeds_long_maximum() {
+    when(profile.getDuration(DefaultDriverOption.RECONNECTION_BASE_DELAY))
+        .thenReturn(Duration.ofMillis(Long.MAX_VALUE / 2));
+    when(profile.getDuration(DefaultDriverOption.RECONNECTION_MAX_DELAY))
+        .thenReturn(Duration.ofMillis(Long.MAX_VALUE));
+    ExponentialReconnectionPolicy policy =
+        new ExponentialReconnectionPolicy(driverContext) {
+          @Override
+          int nextJitter() {
+            return 115;
+          }
+        };
+    ReconnectionPolicy.ReconnectionSchedule schedule = policy.newControlConnectionSchedule(false);
+    schedule.nextDelay();
+    assertThat(schedule.nextDelay()).isEqualTo(Duration.ofMillis(Long.MAX_VALUE));
+  }
+
+  @Test
   public void should_keep_equal_base_and_max_delays_constant() {
     assertScheduleBounds(1, 1);
     assertScheduleBounds(1024, 1024);

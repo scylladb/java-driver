@@ -136,6 +136,10 @@ public class ExponentialReconnectionPolicy implements ReconnectionPolicy {
     // nothing to do
   }
 
+  int nextJitter() {
+    return ThreadLocalRandom.current().nextInt(85, 116);
+  }
+
   private class ExponentialSchedule implements ReconnectionSchedule {
 
     private int attempts;
@@ -153,7 +157,7 @@ public class ExponentialReconnectionPolicy implements ReconnectionPolicy {
       // get the pure exponential delay based on the attempt count
       long delay = Math.min(baseDelayMs * (1L << attempts++), maxDelayMs);
       // calculate up to 15% jitter, plus or minus (i.e. 85 - 115% of the pure value)
-      int jitter = ThreadLocalRandom.current().nextInt(85, 116);
+      int jitter = nextJitter();
       // apply jitter without overflowing the multiplication
       long jitterRemainder = (delay % 100) * jitter / 100;
       if (delay / 100 > (Long.MAX_VALUE - jitterRemainder) / jitter) {
