@@ -22,6 +22,7 @@ import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -74,6 +75,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
@@ -106,6 +108,7 @@ public class DefaultSessionPoolsTest {
   @Mock private SchemaChangeListener schemaChangeListener;
   @Mock private RequestTracker requestTracker;
 
+  private DefaultEventLoopGroup adminEventLoopGroup;
   private DefaultNode node1;
   private DefaultNode node2;
   private DefaultNode node3;
@@ -115,7 +118,7 @@ public class DefaultSessionPoolsTest {
   public void setup() {
     MockitoAnnotations.initMocks(this);
 
-    DefaultEventLoopGroup adminEventLoopGroup = new DefaultEventLoopGroup(1);
+    adminEventLoopGroup = new DefaultEventLoopGroup(1);
     when(nettyOptions.adminEventExecutorGroup()).thenReturn(adminEventLoopGroup);
     when(context.getNettyOptions()).thenReturn(nettyOptions);
 
@@ -192,6 +195,15 @@ public class DefaultSessionPoolsTest {
     DefaultPromise<Void> nettyCloseFuture = new DefaultPromise<>(GlobalEventExecutor.INSTANCE);
     nettyCloseFuture.setSuccess(null);
     when(nettyOptions.onClose()).thenAnswer(invocation -> nettyCloseFuture);
+  }
+
+  @After
+  public void teardown() {
+    assertThat(
+            adminEventLoopGroup
+                .shutdownGracefully(0, 0, TimeUnit.MILLISECONDS)
+                .awaitUninterruptibly(5, TimeUnit.SECONDS))
+        .isTrue();
   }
 
   @Test
@@ -725,6 +737,76 @@ public class DefaultSessionPoolsTest {
     await()
         .untilAsserted(
             () -> assertThat(((DefaultSession) session).getPools()).containsValues(pool1, pool3));
+  }
+
+  @Test
+  public void should_remove_pool_if_node_removed_while_recreating() {
+    checkRemovedWhileRecreating(false, null);
+  }
+
+  @Test
+  public void should_prioritize_removal_over_distance_change_while_recreating() {
+    checkRemovedWhileRecreating(true, null);
+  }
+
+  @Test
+  public void should_preserve_removal_if_pending_node_becomes_down() {
+    checkRemovedWhileRecreating(false, NodeState.DOWN);
+  }
+
+  @Test
+  public void should_preserve_removal_if_pending_node_becomes_up() {
+    checkRemovedWhileRecreating(false, NodeState.UP);
+  }
+
+  private void checkRemovedWhileRecreating(boolean distanceChanges, NodeState followingState) {
+    when(node2.getDistance()).thenReturn(NodeDistance.IGNORED);
+
+    ChannelPool pool1 = mockPool(node1);
+    ChannelPool pool2 = mockPool(node2);
+    CompletableFuture<ChannelPool> pool2Future = new CompletableFuture<>();
+    ChannelPool pool3 = mockPool(node3);
+    MockChannelPoolFactoryHelper factoryHelper =
+        MockChannelPoolFactoryHelper.builder(channelPoolFactory)
+            .success(node1, KEYSPACE, NodeDistance.LOCAL, pool1)
+            .success(node3, KEYSPACE, NodeDistance.LOCAL, pool3)
+            .pending(node2, KEYSPACE, NodeDistance.LOCAL, pool2Future)
+            .build();
+
+    CompletionStage<CqlSession> initFuture = newSession();
+    assertThatStage(initFuture).isSuccess();
+    DefaultSession session =
+        (DefaultSession) CompletableFutures.getCompleted(initFuture.toCompletableFuture());
+
+    eventBus.fire(new DistanceEvent(NodeDistance.LOCAL, node2));
+    factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
+
+    eventBus.fire(NodeStateEvent.removed(node2));
+    if (followingState != null) {
+      NodeState oldState = followingState == NodeState.UP ? NodeState.UNKNOWN : NodeState.UP;
+      eventBus.fire(NodeStateEvent.changed(oldState, followingState, node2));
+    }
+    if (distanceChanges) {
+      eventBus.fire(new DistanceEvent(NodeDistance.REMOTE, node2));
+    }
+    pool2Future.complete(pool2);
+
+    verify(pool2, VERIFY_TIMEOUT).closeAsync();
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(session.getPools())
+                    .containsValues(pool1, pool3)
+                    .doesNotContainKey(node2));
+    assertThat(
+            nettyOptions
+                .adminEventExecutorGroup()
+                .next()
+                .submit(() -> null)
+                .awaitUninterruptibly(5, TimeUnit.SECONDS))
+        .isTrue();
+    verify(pool2, never()).resize(any());
+    factoryHelper.verifyNoMoreCalls();
   }
 
   @Test
