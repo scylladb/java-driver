@@ -52,6 +52,7 @@ import com.datastax.oss.driver.internal.core.pool.ChannelPool;
 import com.datastax.oss.driver.internal.core.session.DefaultSession;
 import com.datastax.oss.driver.internal.core.util.Loggers;
 import com.datastax.oss.driver.internal.core.util.concurrent.CompletableFutures;
+import com.datastax.oss.driver.internal.core.util.concurrent.UncaughtExceptions;
 import com.datastax.oss.protocol.internal.Frame;
 import com.datastax.oss.protocol.internal.Message;
 import com.datastax.oss.protocol.internal.ProtocolConstants;
@@ -100,6 +101,7 @@ public class CqlPrepareHandler implements Throttled {
   private final Boolean prepareOnAllNodes;
   private final DriverExecutionProfile executionProfile;
   private final AtomicBoolean throttlerReleased = new AtomicBoolean();
+  private final CompletableFuture<Boolean> registrationComplete = new CompletableFuture<>();
   private volatile boolean admitted;
   private volatile InitialPrepareCallback initialCallback;
 
@@ -133,7 +135,7 @@ public class CqlPrepareHandler implements Throttled {
             if (t instanceof CancellationException) {
               cancelTimeout();
               if (throttlerReleased.compareAndSet(false, true)) {
-                context.getRequestThrottler().signalCancel(this);
+                releaseAfterRegistration(() -> context.getRequestThrottler().signalCancel(this));
               }
             }
           } catch (Throwable t2) {
@@ -149,11 +151,13 @@ public class CqlPrepareHandler implements Throttled {
 
     this.throttler = context.getRequestThrottler();
     this.throttler.register(this);
+    registrationComplete.complete(true);
   }
 
   @Override
   public void onThrottleReady(boolean wasDelayed) {
     admitted = true;
+    registrationComplete.complete(true);
     try {
       if (wasDelayed) {
         session
@@ -386,12 +390,24 @@ public class CqlPrepareHandler implements Throttled {
 
   @Override
   public void onThrottleFailure(@NonNull RequestThrottlingException error) {
+    registrationComplete.complete(false);
     DriverExecutionProfile executionProfile =
         Conversions.resolveExecutionProfile(initialRequest, context);
     session
         .getMetricUpdater()
         .incrementCounter(DefaultSessionMetric.THROTTLING_ERRORS, executionProfile.getName());
     setFinalError(error);
+  }
+
+  private void releaseAfterRegistration(Runnable release) {
+    registrationComplete
+        .thenAccept(
+            registered -> {
+              if (registered) {
+                release.run();
+              }
+            })
+        .exceptionally(UncaughtExceptions::log);
   }
 
   private void setFinalError(Throwable error) {
@@ -404,7 +420,7 @@ public class CqlPrepareHandler implements Throttled {
         return;
       }
       if (error instanceof DriverTimeoutException) {
-        throttler.signalTimeout(this);
+        releaseAfterRegistration(() -> throttler.signalTimeout(this));
       } else if (!(error instanceof CancellationException)
           && (admitted || !(error instanceof RequestThrottlingException))) {
         try {
