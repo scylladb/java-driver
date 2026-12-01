@@ -62,10 +62,9 @@ public class TermTest {
     assertThat(add(raw("a"), raw("b"))).hasCql("a+b");
     assertThat(add(add(raw("a"), raw("b")), add(raw("c"), raw("d")))).hasCql("a+b+c+d");
     assertThat(subtract(add(raw("a"), raw("b")), add(raw("c"), raw("d")))).hasCql("a+b-(c+d)");
-    assertThat(subtract(add(raw("a"), raw("b")), subtract(raw("c"), raw("d"))))
-        .hasCql("a+b-(c- d)");
+    assertThat(subtract(add(raw("a"), raw("b")), subtract(raw("c"), raw("d")))).hasCql("a+b-(c-d)");
     assertThat(negate(add(raw("a"), raw("b")))).hasCql("-(a+b)");
-    assertThat(negate(subtract(raw("a"), raw("b")))).hasCql("-(a- b)");
+    assertThat(negate(subtract(raw("a"), raw("b")))).hasCql("-(a-b)");
     assertThat(multiply(add(raw("a"), raw("b")), add(raw("c"), raw("d")))).hasCql("(a+b)*(c+d)");
     assertThat(remainder(multiply(raw("a"), raw("b")), multiply(raw("c"), raw("d"))))
         .hasCql("a*b%(c*d)");
@@ -75,7 +74,7 @@ public class TermTest {
 
   @Test
   public void should_separate_subtraction_from_negative_terms() {
-    assertThat(subtract(bindMarker(), negate(bindMarker()))).hasCql("?- - ?");
+    assertThat(subtract(bindMarker(), negate(bindMarker()))).hasCql("?- -?");
     assertThat(subtract(literal(5), literal(-1))).hasCql("5- -1");
     assertThat(subtract(raw("a"), raw("-b"))).hasCql("a- -b");
     assertThat(
@@ -91,11 +90,15 @@ public class TermTest {
 
   @Test
   public void should_separate_negation_from_negative_terms() {
-    assertThat(negate(negate(raw("a")))).hasCql("- - a");
+    assertThat(negate(negate(raw("a")))).hasCql("- -a");
     assertThat(negate(literal(-1))).hasCql("- -1");
     assertThat(negate(negate(negate(literal(-1))))).hasCql("- - - -1");
-    assertThat(negate(literal(1))).hasCql("- 1");
-    assertThat(subtract(literal(5), literal(1))).hasCql("5- 1");
+    assertThat(negate(literal(1))).hasCql("-1");
+    assertThat(subtract(literal(5), literal(1))).hasCql("5-1");
+    assertThat(negate(raw("a"))).hasCql("-a");
+    assertThat(subtract(raw("a"), raw("b"))).hasCql("a-b");
+    assertThat(negate(raw(""))).hasCql("-");
+    assertThat(subtract(raw("a"), raw(" -b"))).hasCql("a- -b");
   }
 
   @Test

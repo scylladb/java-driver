@@ -83,7 +83,7 @@ public class SelectSelectorTest {
                 .multiply(
                     Selector.negate(Selector.column("bar")),
                     Selector.add(Selector.column("baz"), literal(1))))
-        .hasCql("SELECT - bar*(baz+1) FROM foo");
+        .hasCql("SELECT -bar*(baz+1) FROM foo");
     assertThat(
             selectFrom("foo")
                 .divide(literal(1), Selector.add(Selector.column("bar"), Selector.column("baz"))))
@@ -99,7 +99,7 @@ public class SelectSelectorTest {
   public void should_separate_subtraction_from_negative_selectors() {
     assertThat(
             selectFrom("t").subtract(Selector.column("a"), Selector.negate(Selector.column("b"))))
-        .hasCql("SELECT a- - b FROM t");
+        .hasCql("SELECT a- -b FROM t");
     assertThat(selectFrom("t").subtract(literal(5), literal(-1))).hasCql("SELECT 5- -1 FROM t");
     assertThat(
             selectFrom("t")
@@ -114,12 +114,18 @@ public class SelectSelectorTest {
   @Test
   public void should_separate_negation_from_negative_selectors() {
     assertThat(selectFrom("t").negate(Selector.negate(Selector.column("a"))))
-        .hasCql("SELECT - - a FROM t");
+        .hasCql("SELECT - -a FROM t");
     assertThat(selectFrom("t").negate(literal(-1))).hasCql("SELECT - -1 FROM t");
     assertThat(selectFrom("t").negate(Selector.negate(Selector.negate(literal(-1)))))
         .hasCql("SELECT - - - -1 FROM t");
-    assertThat(selectFrom("t").negate(literal(1))).hasCql("SELECT - 1 FROM t");
-    assertThat(selectFrom("t").subtract(literal(5), literal(1))).hasCql("SELECT 5- 1 FROM t");
+    assertThat(selectFrom("t").negate(literal(1))).hasCql("SELECT -1 FROM t");
+    assertThat(selectFrom("t").subtract(literal(5), literal(1))).hasCql("SELECT 5-1 FROM t");
+    assertThat(selectFrom("t").negate(Selector.column("a"))).hasCql("SELECT -a FROM t");
+    assertThat(selectFrom("t").subtract(Selector.column("a"), Selector.column("b")))
+        .hasCql("SELECT a-b FROM t");
+    assertThat(selectFrom("t").negate(raw(""))).hasCql("SELECT - FROM t");
+    assertThat(selectFrom("t").subtract(Selector.column("a"), raw(" -b")))
+        .hasCql("SELECT a- -b FROM t");
   }
 
   @Test

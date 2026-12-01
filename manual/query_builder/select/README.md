@@ -171,6 +171,10 @@ selectFrom("foo")
 // SELECT -a*(b+c) FROM foo
 ```
 
+Subtraction and negation keep their compact output, such as `5-1` and `-a`. When the operand
+starts with `-`, a space separates the minus signs: `5- -1` and `- -a`. This prevents `--`
+from starting a CQL line comment.
+
 Note: as shown in the examples above, arithmetic operations can get verbose very quickly. If you
 have common expressions that get reused throughout your application code, consider writing your own
 shortcuts:
