@@ -28,6 +28,7 @@ import com.datastax.oss.driver.internal.core.channel.DriverChannel;
 import com.datastax.oss.driver.internal.core.clientroutes.ClientRouteRecord;
 import com.datastax.oss.driver.internal.core.context.InternalDriverContext;
 import com.datastax.oss.driver.internal.core.util.RateLimitedLogger;
+import com.datastax.oss.driver.internal.core.util.concurrent.UncaughtExceptions;
 import com.datastax.oss.driver.shaded.guava.common.annotations.VisibleForTesting;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -48,6 +49,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -114,8 +116,13 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   private volatile boolean closed = false;
   private final AtomicInteger consecutiveEmptyResults = new AtomicInteger(0);
 
-  private final AtomicReference<CompletionStage<Void>> inFlightRefresh = new AtomicReference<>();
+  private final AtomicReference<RefreshFuture> inFlightRefresh = new AtomicReference<>();
   private final AtomicReference<RefreshRequest> queuedRefresh = new AtomicReference<>();
+
+  @ThreadSafe
+  private static class RefreshFuture extends CompletableFuture<Void> {
+    final AtomicBoolean rescueRegistered = new AtomicBoolean();
+  }
 
   /**
    * Holds coalesced parameters for a queued refresh. At most one request is queued; new arrivals
@@ -221,6 +228,12 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   }
 
   @VisibleForTesting
+  int getInFlightRefreshDependentCount() {
+    RefreshFuture current = inFlightRefresh.get();
+    return current == null ? 0 : current.getNumberOfDependents();
+  }
+
+  @VisibleForTesting
   void setResolvedRoutes(Map<UUID, ClientRouteRecord> routes) {
     resolvedRoutesCache.set(Collections.unmodifiableMap(new HashMap<>(routes)));
   }
@@ -251,12 +264,13 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     if (closed) {
       return CompletableFuture.completedFuture(null);
     }
-    return queryClientRoutesAndCache(null, null);
+    // Keep caller cancellation or completion separate from the shared query ownership token.
+    return queryClientRoutesAndCache(null, null).thenApply(ignored -> null);
   }
 
   private CompletionStage<Void> queryClientRoutesAndCache(
       @Nullable List<String> queryConnectionIds, @Nullable List<String> eventHostIds) {
-    CompletableFuture<Void> sentinel = new CompletableFuture<>();
+    RefreshFuture sentinel = new RefreshFuture();
 
     // Try to acquire the in-flight slot via CAS with exponential backoff.
     // The contention window is tiny (nanoseconds between CAS and get()), so this loop
@@ -267,11 +281,20 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
       if (inFlightRefresh.compareAndSet(null, sentinel)) {
         return executeRefresh(sentinel, queryConnectionIds, eventHostIds);
       }
-      CompletionStage<Void> existing = inFlightRefresh.get();
+      RefreshFuture existing = inFlightRefresh.get();
       if (existing != null) {
         // Another refresh is in-flight — queue this request (coalescing with any pending one).
         RefreshRequest incoming = new RefreshRequest(queryConnectionIds, eventHostIds);
         queuedRefresh.getAndUpdate(q -> q == null ? incoming : q.coalesce(incoming));
+        // Keep one rescue callback per sentinel. A later enqueue may arrive after that callback
+        // ran, so completed sentinels also need a direct rescue check.
+        if (existing.isDone()) {
+          rescueQueuedRefresh();
+        } else if (existing.rescueRegistered.compareAndSet(false, true)) {
+          existing
+              .whenComplete((ignored, error) -> rescueQueuedRefresh())
+              .exceptionally(UncaughtExceptions::log);
+        }
         LOG.debug("[{}] Client routes refresh in progress, request queued", logPrefix);
         return existing;
       }
@@ -296,12 +319,22 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     return CompletableFuture.completedFuture(null);
   }
 
+  private void rescueQueuedRefresh() {
+    // Completion clears or re-arms the slot before completing its sentinel. A rescue can take a
+    // request queued against a newer sentinel; queryClientRoutesAndCache's CAS then requeues it
+    // behind that owner instead of starting an overlapping query.
+    RefreshRequest queued = queuedRefresh.getAndSet(null);
+    if (queued != null && !closed) {
+      queryClientRoutesAndCache(queued.connectionIds, queued.hostIds);
+    }
+  }
+
   /**
    * Executes the actual CQL query and updates the routes cache. Called only after successfully
    * acquiring the in-flight slot.
    */
   private CompletionStage<Void> executeRefresh(
-      CompletableFuture<Void> sentinel,
+      RefreshFuture sentinel,
       @Nullable List<String> queryConnectionIds,
       @Nullable List<String> eventHostIds) {
 
@@ -563,12 +596,12 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
    * slot directly (no CAS needed — we still hold it), avoiding contention with new callers. Must be
    * called exactly once per acquired slot.
    */
-  private void completeAndDrain(CompletableFuture<Void> sentinel) {
+  private void completeAndDrain(RefreshFuture sentinel) {
     RefreshRequest next = queuedRefresh.getAndSet(null);
     if (next != null && !closed) {
       // Re-arm the slot with a new sentinel before releasing the old one,
       // so no window exists where the slot is empty while a drain is pending.
-      CompletableFuture<Void> nextSentinel = new CompletableFuture<>();
+      RefreshFuture nextSentinel = new RefreshFuture();
       inFlightRefresh.set(nextSentinel);
       sentinel.complete(null);
       LOG.debug("[{}] Draining queued client routes refresh", logPrefix);
