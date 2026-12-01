@@ -33,6 +33,7 @@ import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.BitSet;
 
 public class DefaultPagingState implements PagingState {
 
@@ -132,11 +133,17 @@ public class DefaultPagingState implements PagingState {
               + "can't use the rich paging state feature",
           e);
     }
+    BitSet nulls = new BitSet();
+    int valueIndex = 0;
     if (statement instanceof BoundStatement) {
       BoundStatement boundStatement = (BoundStatement) statement;
       String queryString = boundStatement.getPreparedStatement().getQuery();
       messageDigest.update(queryString.getBytes(Charset.defaultCharset()));
       for (ByteBuffer value : boundStatement.getValues()) {
+        nulls.set(valueIndex++, value == null);
+        if (value == null) {
+          continue;
+        }
         messageDigest.update(value.duplicate());
       }
     } else {
@@ -144,12 +151,20 @@ public class DefaultPagingState implements PagingState {
       String queryString = simpleStatement.getQuery();
       messageDigest.update(queryString.getBytes(Charset.defaultCharset()));
       for (Object value : simpleStatement.getPositionalValues()) {
+        nulls.set(valueIndex++, value == null);
+        if (value == null) {
+          continue;
+        }
         ByteBuffer encodedValue =
             ValuesHelper.encodeToDefaultCqlMapping(
                 value, attachmentPoint.getCodecRegistry(), attachmentPoint.getProtocolVersion());
         messageDigest.update(encodedValue);
       }
       for (Object value : simpleStatement.getNamedValues().values()) {
+        nulls.set(valueIndex++, value == null);
+        if (value == null) {
+          continue;
+        }
         ByteBuffer encodedValue =
             ValuesHelper.encodeToDefaultCqlMapping(
                 value, attachmentPoint.getCodecRegistry(), attachmentPoint.getProtocolVersion());
@@ -157,6 +172,9 @@ public class DefaultPagingState implements PagingState {
       }
     }
     messageDigest.update(rawPagingState.duplicate());
-    return messageDigest.digest();
+    return ByteBuffer.allocate(16 + nulls.toByteArray().length)
+        .put(messageDigest.digest())
+        .put(nulls.toByteArray())
+        .array();
   }
 }
