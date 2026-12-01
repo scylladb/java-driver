@@ -50,10 +50,7 @@ public class SingleDcNodeSet implements NodeSet {
 
   @Override
   public boolean remove(@NonNull Node node) {
-    if (Objects.equals(node.getDatacenter(), dc)) {
-      return nodes.remove(node);
-    }
-    return false;
+    return nodes.remove(node);
   }
 
   @Override

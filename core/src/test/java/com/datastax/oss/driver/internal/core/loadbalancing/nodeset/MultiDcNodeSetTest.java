@@ -75,6 +75,39 @@ public class MultiDcNodeSetTest {
     assertThat(set.dcs()).contains("dc1", "dc2");
   }
 
+  @Test
+  public void should_leave_other_nodes_and_datacenters_after_removal() {
+    MultiDcNodeSet set = new MultiDcNodeSet();
+    Node removed = mockNode("dc1");
+    Node retained = mockNode("dc1");
+    Node remote = mockNode("dc2");
+    set.add(removed);
+    set.add(retained);
+    set.add(remote);
+
+    assertThat(set.remove(removed)).isTrue();
+    assertThat(set.dc("dc1")).containsExactly(retained);
+    assertThat(set.dc("dc2")).containsExactly(remote);
+    assertThat(set.remove(mockNode("dc3"))).isFalse();
+    assertThat(set.remove(retained)).isTrue();
+    assertThat(set.dc("dc1")).isEmpty();
+    assertThat(set.dcs()).containsExactlyInAnyOrder("dc1", "dc2");
+  }
+
+  @Test
+  public void should_remove_node_with_unknown_datacenter() {
+    MultiDcNodeSet set = new MultiDcNodeSet();
+    Node node = mockNode(null);
+    assertThat(set.remove(node)).isFalse();
+    assertThat(set.dcs()).isEmpty();
+    assertThat(set.add(node)).isTrue();
+    assertThat(set.add(node)).isFalse();
+    assertThat(set.remove(node)).isTrue();
+    assertThat(set.remove(node)).isFalse();
+    assertThat(set.dc(null)).isEmpty();
+    assertThat(set.dcs()).containsExactly("");
+  }
+
   private Node mockNode(String dc) {
     Node node = mock(Node.class);
     when(node.getDatacenter()).thenReturn(dc);

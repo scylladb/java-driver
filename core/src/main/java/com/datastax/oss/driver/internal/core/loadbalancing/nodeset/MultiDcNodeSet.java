@@ -58,15 +58,11 @@ public class MultiDcNodeSet implements NodeSet {
   @Override
   public boolean remove(@NonNull Node node) {
     AtomicBoolean removed = new AtomicBoolean();
-    nodes.compute(
-        getMapKey(node),
+    nodes.forEach(
         (key, current) -> {
-          if (current != null) {
-            if (current.remove(node)) {
-              removed.set(true);
-            }
+          if (current.remove(node)) {
+            removed.set(true);
           }
-          return current;
         });
     return removed.get();
   }
