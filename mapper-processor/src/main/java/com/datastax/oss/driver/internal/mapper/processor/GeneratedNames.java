@@ -54,7 +54,7 @@ public class GeneratedNames {
       return peerClass(mapperInterface, "Builder");
     } else {
       int i = custom.lastIndexOf('.');
-      return ClassName.get(custom.substring(0, i), custom.substring(i + 1));
+      return ClassName.get(i < 0 ? "" : custom.substring(0, i), custom.substring(i + 1));
     }
   }
 
