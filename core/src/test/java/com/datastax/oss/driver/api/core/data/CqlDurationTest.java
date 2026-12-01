@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.fail;
 
 import com.datastax.oss.driver.TestDataProviders;
 import com.datastax.oss.driver.internal.SerializationHelper;
+import com.tngtech.java.junit.dataprovider.DataProvider;
 import com.tngtech.java.junit.dataprovider.DataProviderRunner;
 import com.tngtech.java.junit.dataprovider.UseDataProvider;
 import java.time.ZonedDateTime;
@@ -206,5 +207,72 @@ public class CqlDurationTest {
     CqlDuration initial = CqlDuration.from("-2d15m");
     CqlDuration deserialized = SerializationHelper.serializeAndDeserialize(initial);
     assertThat(deserialized).isEqualTo(initial);
+  }
+
+  @DataProvider
+  public static Object[][] durationBoundaries() {
+    return new Object[][] {
+      {Integer.MIN_VALUE, 0, 0L, "-178956970y8mo"},
+      {0, Integer.MIN_VALUE, 0L, "-2147483648d"},
+      {0, 0, Long.MIN_VALUE, "-2562047h47m16s854ms775us808ns"},
+      {
+        Integer.MIN_VALUE,
+        Integer.MIN_VALUE,
+        Long.MIN_VALUE,
+        "-178956970y8mo2147483648d2562047h47m16s854ms775us808ns"
+      },
+      {Integer.MIN_VALUE, -2, -3L, "-178956970y8mo2d3ns"},
+      {-14, Integer.MIN_VALUE, -3L, "-1y2mo2147483648d3ns"},
+      {-14, -2, Long.MIN_VALUE, "-1y2mo2d2562047h47m16s854ms775us808ns"},
+      {
+        Integer.MIN_VALUE + 1,
+        Integer.MIN_VALUE + 1,
+        Long.MIN_VALUE + 1,
+        "-178956970y7mo2147483647d2562047h47m16s854ms775us807ns"
+      },
+      {
+        Integer.MAX_VALUE,
+        Integer.MAX_VALUE,
+        Long.MAX_VALUE,
+        "178956970y7mo2147483647d2562047h47m16s854ms775us807ns"
+      },
+      {14, 2, 3L, "1y2mo2d3ns"},
+      {-14, -2, -3L, "-1y2mo2d3ns"}
+    };
+  }
+
+  @Test
+  @UseDataProvider("durationBoundaries")
+  public void should_format_complete_duration_boundaries(
+      int months, int days, long nanoseconds, String expected) {
+    CqlDuration duration = CqlDuration.newInstance(months, days, nanoseconds);
+    assertThat(duration.toString()).isEqualTo(expected);
+    StringBuilder builder = new StringBuilder("duration:");
+    duration.appendTo(builder);
+    assertThat(builder.toString()).isEqualTo("duration:" + expected);
+  }
+
+  @Test
+  public void should_round_trip_supported_duration_boundaries() {
+    CqlDuration[] durations = {
+      CqlDuration.newInstance(Integer.MIN_VALUE + 1, Integer.MIN_VALUE + 1, Long.MIN_VALUE + 1),
+      CqlDuration.newInstance(Integer.MAX_VALUE, Integer.MAX_VALUE, Long.MAX_VALUE),
+      CqlDuration.newInstance(14, 2, 3),
+      CqlDuration.newInstance(-14, -2, -3)
+    };
+    for (CqlDuration duration : durations) {
+      assertThat(CqlDuration.from(duration.toString())).isEqualTo(duration);
+    }
+  }
+
+  @Test
+  public void should_preserve_zero_formatting_and_reject_mixed_signs() {
+    assertThat(CqlDuration.newInstance(0, 0, 0).toString()).isEmpty();
+    assertThatThrownBy(() -> CqlDuration.newInstance(Integer.MIN_VALUE, 1, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> CqlDuration.newInstance(1, Integer.MIN_VALUE, 0))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> CqlDuration.newInstance(0, 1, Long.MIN_VALUE))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }
