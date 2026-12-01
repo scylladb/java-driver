@@ -866,7 +866,7 @@ public class DefaultSessionPoolsTest {
   }
 
   @Test
-  public void should_close_pool_if_recreated_while_closing() {
+  public void should_wait_for_available_recreated_pool_close() throws Exception {
     when(node2.getState()).thenReturn(NodeState.FORCED_DOWN);
 
     ChannelPool pool1 = mockPool(node1);
@@ -896,14 +896,18 @@ public class DefaultSessionPoolsTest {
     eventBus.fire(NodeStateEvent.changed(NodeState.FORCED_DOWN, NodeState.UP, node2));
     factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
 
-    // but the session gets closed before pool init completes
-    CompletionStage<Void> closeFuture = session.closeAsync();
+    // The pool is available, but its initialization callback has not run when close starts.
+    nettyOptions
+        .adminEventExecutorGroup()
+        .next()
+        .submit(
+            () -> {
+              pool2Future.complete(pool2);
+              session.closeAsync();
+            })
+        .get(5, TimeUnit.SECONDS);
+    CompletionStage<Void> closeFuture = session.closeFuture();
     verify(pool1, VERIFY_TIMEOUT).closeAsync();
-    assertThatStage(closeFuture).isNotDone();
-    verify(nettyOptions, never()).onClose();
-
-    // now pool init completes
-    pool2Future.complete(pool2);
 
     // Pool should have been closed
     verify(pool2, VERIFY_TIMEOUT).forceCloseAsync();
@@ -916,7 +920,16 @@ public class DefaultSessionPoolsTest {
   }
 
   @Test
+  public void should_close_without_waiting_for_recreated_pool_initialization() {
+    closeWithoutWaitingForRecreatedPoolInitialization(false);
+  }
+
+  @Test
   public void should_force_close_without_waiting_for_recreated_pool_initialization() {
+    closeWithoutWaitingForRecreatedPoolInitialization(true);
+  }
+
+  private void closeWithoutWaitingForRecreatedPoolInitialization(boolean forced) {
     when(node2.getState()).thenReturn(NodeState.FORCED_DOWN);
     ChannelPool pool1 = mockPool(node1);
     ChannelPool pool3 = mockPool(node3);
@@ -934,7 +947,7 @@ public class DefaultSessionPoolsTest {
     factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
 
     // Stalled user authentication or address resolution must not block Netty shutdown.
-    CompletionStage<Void> closed = session.forceCloseAsync();
+    CompletionStage<Void> closed = forced ? session.forceCloseAsync() : session.closeAsync();
     assertThatStage(closed).isSuccess();
     assertThatStage(pendingPool).isNotDone();
     verify(nettyOptions).onClose();

@@ -507,7 +507,10 @@ public class PoolManager implements AsyncAutoCloseable {
       for (ChannelPool pool : pools.values()) {
         closePoolStages.add(pool.closeAsync());
       }
-      closeInitializingPools(closePoolStages);
+      // Preserve shutdown completion when user authentication or address resolution never finishes.
+      closeInitializedPools(initialPoolStages);
+      closeInitializedPools(pending.values());
+      closePoolStages.addAll(latePoolCloseStages.values());
       CompletableFutures.whenAllDone(
           closePoolStages, () -> onAllPoolsClosed(closePoolStages), adminExecutor);
     }
@@ -532,28 +535,19 @@ public class PoolManager implements AsyncAutoCloseable {
       }
       // Initialization can depend on unbounded user authentication or address resolution.
       // Forced shutdown must be able to reach Netty shutdown without waiting for it.
-      forceCloseInitializedPools(initialPoolStages);
-      forceCloseInitializedPools(pending.values());
+      closeInitializedPools(initialPoolStages);
+      closeInitializedPools(pending.values());
       closePoolStages.addAll(latePoolCloseStages.values());
       CompletableFutures.whenAllDone(
           closePoolStages, () -> onAllPoolsClosed(closePoolStages), adminExecutor);
     }
 
-    private void forceCloseInitializedPools(Collection<CompletionStage<ChannelPool>> poolStages) {
+    private void closeInitializedPools(Collection<CompletionStage<ChannelPool>> poolStages) {
       for (CompletionStage<ChannelPool> poolStage : poolStages) {
         CompletableFuture<ChannelPool> poolFuture = poolStage.toCompletableFuture();
         if (poolFuture.isDone() && !poolFuture.isCompletedExceptionally()) {
           closeLatePool(CompletableFutures.getCompleted(poolFuture));
         }
-      }
-    }
-
-    private void closeInitializingPools(List<CompletionStage<Void>> closePoolStages) {
-      for (CompletionStage<ChannelPool> poolStage : initialPoolStages) {
-        closePoolStages.add(poolStage.thenComposeAsync(this::closeLatePool, adminExecutor));
-      }
-      for (CompletionStage<ChannelPool> poolStage : pending.values()) {
-        closePoolStages.add(poolStage.thenComposeAsync(this::closeLatePool, adminExecutor));
       }
     }
 
