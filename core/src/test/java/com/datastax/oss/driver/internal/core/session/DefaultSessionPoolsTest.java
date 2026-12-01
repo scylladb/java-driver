@@ -866,12 +866,14 @@ public class DefaultSessionPoolsTest {
   }
 
   @Test
-  public void should_close_pool_if_recreated_while_closing() {
+  public void should_wait_for_available_recreated_pool_close() throws Exception {
     when(node2.getState()).thenReturn(NodeState.FORCED_DOWN);
 
     ChannelPool pool1 = mockPool(node1);
     ChannelPool pool2 = mockPool(node2);
     CompletableFuture<ChannelPool> pool2Future = new CompletableFuture<>();
+    CompletableFuture<Void> pool2Closed = new CompletableFuture<>();
+    when(pool2.forceCloseAsync()).thenReturn(pool2Closed);
     ChannelPool pool3 = mockPool(node3);
     MockChannelPoolFactoryHelper factoryHelper =
         MockChannelPoolFactoryHelper.builder(channelPoolFactory)
@@ -894,15 +896,61 @@ public class DefaultSessionPoolsTest {
     eventBus.fire(NodeStateEvent.changed(NodeState.FORCED_DOWN, NodeState.UP, node2));
     factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
 
-    // but the session gets closed before pool init completes
-    CompletionStage<Void> closeFuture = session.closeAsync();
-    assertThatStage(closeFuture).isSuccess();
-
-    // now pool init completes
-    pool2Future.complete(pool2);
+    // The pool is available, but its initialization callback has not run when close starts.
+    nettyOptions
+        .adminEventExecutorGroup()
+        .next()
+        .submit(
+            () -> {
+              pool2Future.complete(pool2);
+              session.closeAsync();
+            })
+        .get(5, TimeUnit.SECONDS);
+    CompletionStage<Void> closeFuture = session.closeFuture();
+    verify(pool1, VERIFY_TIMEOUT).closeAsync();
 
     // Pool should have been closed
     verify(pool2, VERIFY_TIMEOUT).forceCloseAsync();
+    assertThatStage(closeFuture).isNotDone();
+    verify(nettyOptions, never()).onClose();
+
+    pool2Closed.complete(null);
+    assertThatStage(closeFuture).isSuccess();
+    verify(nettyOptions).onClose();
+  }
+
+  @Test
+  public void should_close_without_waiting_for_recreated_pool_initialization() {
+    closeWithoutWaitingForRecreatedPoolInitialization(false);
+  }
+
+  @Test
+  public void should_force_close_without_waiting_for_recreated_pool_initialization() {
+    closeWithoutWaitingForRecreatedPoolInitialization(true);
+  }
+
+  private void closeWithoutWaitingForRecreatedPoolInitialization(boolean forced) {
+    when(node2.getState()).thenReturn(NodeState.FORCED_DOWN);
+    ChannelPool pool1 = mockPool(node1);
+    ChannelPool pool3 = mockPool(node3);
+    CompletableFuture<ChannelPool> pendingPool = new CompletableFuture<>();
+    MockChannelPoolFactoryHelper factoryHelper =
+        MockChannelPoolFactoryHelper.builder(channelPoolFactory)
+            .success(node1, KEYSPACE, NodeDistance.LOCAL, pool1)
+            .success(node3, KEYSPACE, NodeDistance.LOCAL, pool3)
+            .pending(node2, KEYSPACE, NodeDistance.LOCAL, pendingPool)
+            .build();
+    CompletionStage<CqlSession> initialized = newSession();
+    assertThatStage(initialized).isSuccess();
+    Session session = CompletableFutures.getCompleted(initialized.toCompletableFuture());
+    eventBus.fire(NodeStateEvent.changed(NodeState.FORCED_DOWN, NodeState.UP, node2));
+    factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
+
+    // Stalled user authentication or address resolution must not block Netty shutdown.
+    CompletionStage<Void> closed = forced ? session.forceCloseAsync() : session.closeAsync();
+    assertThatStage(closed).isSuccess();
+    assertThatStage(pendingPool).isNotDone();
+    verify(nettyOptions).onClose();
   }
 
   @Test
