@@ -181,6 +181,9 @@ public class DefaultDaoReturnTypeParser implements DaoReturnTypeParser {
       }
 
       if (context.getClassUtils().isFuture(declaredReturnType)) {
+        if (declaredReturnType.getTypeArguments().isEmpty()) {
+          return DaoReturnType.UNSUPPORTED;
+        }
         TypeMirror typeArgumentMirror = declaredReturnType.getTypeArguments().get(0);
 
         // future of a simple class? e.g. CompletableFuture<Boolean>
