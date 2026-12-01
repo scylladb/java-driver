@@ -37,6 +37,7 @@ import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.net.InetSocketAddress;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -219,8 +220,7 @@ public class ProgrammaticArguments {
     private RequestTracker requestTracker;
     private RequestIdGenerator requestIdGenerator;
     private ImmutableMap.Builder<String, String> localDatacentersBuilder = ImmutableMap.builder();
-    private final ImmutableMap.Builder<String, Predicate<Node>> nodeFiltersBuilder =
-        ImmutableMap.builder();
+    private final Map<String, Predicate<Node>> nodeFilters = new LinkedHashMap<>();
     private final ImmutableMap.Builder<String, NodeDistanceEvaluator>
         nodeDistanceEvaluatorsBuilder = ImmutableMap.builder();
     private ClassLoader classLoader;
@@ -347,6 +347,7 @@ public class ProgrammaticArguments {
     public Builder withNodeDistanceEvaluator(
         @NonNull String profileName, @NonNull NodeDistanceEvaluator nodeDistanceEvaluator) {
       this.nodeDistanceEvaluatorsBuilder.put(profileName, nodeDistanceEvaluator);
+      this.nodeFilters.remove(profileName);
       return this;
     }
 
@@ -355,6 +356,7 @@ public class ProgrammaticArguments {
         Map<String, NodeDistanceEvaluator> nodeDistanceReporters) {
       for (Entry<String, NodeDistanceEvaluator> entry : nodeDistanceReporters.entrySet()) {
         this.nodeDistanceEvaluatorsBuilder.put(entry.getKey(), entry.getValue());
+        this.nodeFilters.remove(entry.getKey());
       }
       return this;
     }
@@ -366,7 +368,7 @@ public class ProgrammaticArguments {
     @Deprecated
     public Builder withNodeFilter(
         @NonNull String profileName, @NonNull Predicate<Node> nodeFilter) {
-      this.nodeFiltersBuilder.put(profileName, nodeFilter);
+      this.nodeFilters.putAll(ImmutableMap.of(profileName, nodeFilter));
       this.nodeDistanceEvaluatorsBuilder.put(
           profileName, new NodeFilterToDistanceEvaluatorAdapter(nodeFilter));
       return this;
@@ -377,7 +379,7 @@ public class ProgrammaticArguments {
     @Deprecated
     public Builder withNodeFilters(Map<String, Predicate<Node>> nodeFilters) {
       for (Map.Entry<String, Predicate<Node>> entry : nodeFilters.entrySet()) {
-        this.nodeFiltersBuilder.put(entry.getKey(), entry.getValue());
+        this.nodeFilters.putAll(ImmutableMap.of(entry.getKey(), entry.getValue()));
         this.nodeDistanceEvaluatorsBuilder.put(
             entry.getKey(), new NodeFilterToDistanceEvaluatorAdapter(entry.getValue()));
       }
@@ -454,9 +456,9 @@ public class ProgrammaticArguments {
           schemaChangeListener,
           requestTracker,
           requestIdGenerator,
-          localDatacentersBuilder.build(),
-          nodeFiltersBuilder.build(),
-          nodeDistanceEvaluatorsBuilder.build(),
+          localDatacentersBuilder.buildKeepingLast(),
+          ImmutableMap.copyOf(nodeFilters),
+          nodeDistanceEvaluatorsBuilder.buildKeepingLast(),
           classLoader,
           authProvider,
           sslEngineFactory,
