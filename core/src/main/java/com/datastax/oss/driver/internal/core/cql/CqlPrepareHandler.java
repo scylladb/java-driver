@@ -157,8 +157,13 @@ public class CqlPrepareHandler implements Throttled {
           // A failed registration owns neither a permit nor a queue entry.
           throttlerReleased.set(true);
         }
-        if (result.isDone()) {
-          Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, t);
+        if (result.isDone() && !(t instanceof java.lang.Error)) {
+          result.whenComplete(
+              (ignored, requestError) -> {
+                if (requestError != t) {
+                  Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, t);
+                }
+              });
         }
         setFinalError(t);
         if (t instanceof java.lang.Error) {
