@@ -114,6 +114,15 @@ public class CqlPrepareHandler implements Throttled {
       DefaultSession session,
       InternalDriverContext context,
       String sessionLogPrefix) {
+    this(request, session, context, sessionLogPrefix, new CompletableFuture<>());
+  }
+
+  CqlPrepareHandler(
+      PrepareRequest request,
+      DefaultSession session,
+      InternalDriverContext context,
+      String sessionLogPrefix,
+      CompletableFuture<PreparedStatement> result) {
 
     this.startTimeNanos = System.nanoTime();
     this.logPrefix = sessionLogPrefix + "|" + this.hashCode();
@@ -129,7 +138,8 @@ public class CqlPrepareHandler implements Throttled {
             .newQueryPlan(request, executionProfile.getName(), session);
 
     this.throttler = context.getRequestThrottler();
-    this.result = new CompletableFuture<>();
+    // Share the cached result so a fatal construction cleanup cannot replace its original outcome.
+    this.result = result;
     this.result.exceptionally(
         t -> {
           try {
@@ -148,15 +158,17 @@ public class CqlPrepareHandler implements Throttled {
     this.scheduledTimeout = scheduleTimeout(timeout);
     this.prepareOnAllNodes = executionProfile.getBoolean(DefaultDriverOption.PREPARE_ON_ALL_NODES);
 
+    if (result.isDone()) {
+      cancelTimeout();
+      return;
+    }
     try {
       try {
         this.throttler.register(this);
         registrationComplete.set(true);
       } catch (Throwable t) {
-        if (!admitted) {
-          // A failed registration owns neither a permit nor a queue entry.
-          throttlerReleased.set(true);
-        }
+        // Before admission, the registration gate prevents an unowned release. Leave the release
+        // available in case the throttler invokes a pending admission after register() throws.
         if (result.isDone() && !(t instanceof java.lang.Error)) {
           result.whenComplete(
               (ignored, requestError) -> {

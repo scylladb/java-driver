@@ -156,21 +156,17 @@ public class CqlPrepareAsyncProcessor
         CompletableFuture<PreparedStatement> mine = new CompletableFuture<>();
         result = cache.get(request, () -> mine);
         if (result == mine) {
+          mine.whenComplete(
+              (preparedStatement, error) -> {
+                if (error != null) {
+                  // A completion callback can start a retry before construction cleanup returns.
+                  cache.asMap().remove(request, mine);
+                }
+              });
           try {
-            new CqlPrepareHandler(request, session, context, sessionLogPrefix)
-                .handle()
-                .whenComplete(
-                    (preparedStatement, error) -> {
-                      if (error != null) {
-                        mine.completeExceptionally(error);
-                        cache.invalidate(request); // Make sure failure isn't cached indefinitely
-                      } else {
-                        mine.complete(preparedStatement);
-                      }
-                    });
+            new CqlPrepareHandler(request, session, context, sessionLogPrefix, mine);
           } catch (RuntimeException | Error error) {
             mine.completeExceptionally(error);
-            cache.invalidate(request);
             throw error;
           }
         }

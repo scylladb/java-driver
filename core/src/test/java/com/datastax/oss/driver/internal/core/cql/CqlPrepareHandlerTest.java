@@ -231,9 +231,10 @@ public class CqlPrepareHandlerTest {
 
       assertThatStage(handler.handle())
           .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
-      verify(throttler).signalTimeout(handler);
-      handler.onThrottleReady(false);
-      verify(throttler).signalTimeout(handler);
+      verify(throttler, never()).register(any());
+      verify(throttler, never()).signalTimeout(any());
+      verify(throttler, never()).signalCancel(any());
+      verify(timeout).cancel();
     }
   }
 
@@ -297,6 +298,44 @@ public class CqlPrepareHandlerTest {
         assertThatStage(handler.handle()).isFailed(error -> assertThat(error).isSameAs(failure));
         verify(throttler, times(admitted ? 1 : 0)).signalError(handler, failure);
         verify(throttler, never()).signalTimeout(any());
+        verify(throttler, never()).signalCancel(any());
+      }
+    }
+  }
+
+  @Test
+  public void should_release_prepare_admitted_after_registration_failure() {
+    for (boolean timedOut : new boolean[] {false, true}) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        RequestThrottler throttler = mock(RequestThrottler.class);
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        RuntimeException failure = new RuntimeException("registration failed");
+        doAnswer(
+                invocation -> {
+                  if (timedOut) {
+                    completePrepare(harness, invocation.getArgument(0), false);
+                  }
+                  throw failure;
+                })
+            .when(throttler)
+            .register(any());
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+
+        verify(throttler, never()).signalError(any(), any());
+        verify(throttler, never()).signalTimeout(any());
+        handler.onThrottleReady(true);
+        handler.onThrottleReady(true);
+        if (timedOut) {
+          verify(throttler).signalTimeout(handler);
+          assertThatStage(handler.handle())
+              .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+        } else {
+          verify(throttler).signalError(handler, failure);
+          assertThatStage(handler.handle()).isFailed(error -> assertThat(error).isSameAs(failure));
+        }
         verify(throttler, never()).signalCancel(any());
       }
     }

@@ -132,6 +132,37 @@ public class CqlPrepareAsyncProcessorTest {
   }
 
   @Test
+  public void should_fail_cached_waiters_when_construction_fails_before_result_initialization() {
+    for (Throwable failure :
+        new Throwable[] {
+          new IllegalStateException("construction failed"),
+          new AssertionError("construction failed")
+        }) {
+      try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+        PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+        AtomicReference<CompletionStage<PreparedStatement>> concurrent = new AtomicReference<>();
+        doAnswer(
+                invocation -> {
+                  concurrent.set(
+                      processor.process(
+                          request, harness.getSession(), harness.getContext(), "test"));
+                  throw failure;
+                })
+            .when(harness.getContext())
+            .getRequestThrottler();
+
+        assertThatThrownBy(
+                () ->
+                    processor.process(request, harness.getSession(), harness.getContext(), "test"))
+            .isSameAs(failure);
+
+        assertThatStage(concurrent.get()).isFailed(error -> assertThat(error).isSameAs(failure));
+        assertThat(cache.getIfPresent(request)).isNull();
+      }
+    }
+  }
+
+  @Test
   public void should_fail_cached_waiters_when_registration_cleanup_also_fails() {
     RequestHandlerTestHarness.Builder builder = RequestHandlerTestHarness.builder();
     builder.customBehavior(mock(Node.class));
@@ -226,7 +257,7 @@ public class CqlPrepareAsyncProcessorTest {
   }
 
   @Test
-  public void should_fail_cached_waiters_before_propagating_fatal_deferred_cleanup() {
+  public void should_preserve_cached_waiter_outcome_before_propagating_fatal_deferred_cleanup() {
     for (boolean admitBeforeReturn : new boolean[] {false, true}) {
       for (boolean cancel : new boolean[] {false, true}) {
         try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
@@ -266,8 +297,10 @@ public class CqlPrepareAsyncProcessorTest {
               .as("admitBeforeReturn=%s, cancel=%s", admitBeforeReturn, cancel)
               .isSameAs(cleanupFailure);
 
+          Class<? extends Throwable> expected =
+              cancel ? CancellationException.class : DriverTimeoutException.class;
           assertThatStage(concurrent.get())
-              .isFailed(error -> assertThat(error).isSameAs(cleanupFailure));
+              .isFailed(error -> assertThat(error).isInstanceOf(expected));
           assertThat(cache.getIfPresent(request)).isNull();
           verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler.get());
           verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler.get());
@@ -283,6 +316,46 @@ public class CqlPrepareAsyncProcessorTest {
           cache.invalidate(request);
         }
       }
+    }
+  }
+
+  @Test
+  public void should_keep_retry_cached_when_previous_construction_cleanup_throws() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      Error cleanupFailure = new AssertionError("cleanup failed");
+      AtomicReference<CompletionStage<PreparedStatement>> retry = new AtomicReference<>();
+      AtomicReference<CompletableFuture<PreparedStatement>> retryCached = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                Timeout timeout = harness.nextScheduledTimeout();
+                timeout.task().run(timeout);
+                return null;
+              })
+          .when(throttler)
+          .register(any());
+      doAnswer(
+              invocation -> {
+                assertThat(cache.getIfPresent(request)).isNull();
+                doNothing().when(throttler).register(any());
+                retry.set(
+                    processor.process(request, harness.getSession(), harness.getContext(), "test"));
+                retryCached.set(cache.getIfPresent(request));
+                throw cleanupFailure;
+              })
+          .when(throttler)
+          .signalTimeout(any());
+
+      assertThatThrownBy(
+              () -> processor.process(request, harness.getSession(), harness.getContext(), "test"))
+          .isSameAs(cleanupFailure);
+
+      assertThatStage(retry.get()).isNotDone();
+      assertThat(retryCached.get()).isNotNull();
+      assertThat(cache.getIfPresent(request)).isSameAs(retryCached.get());
+      verify(throttler, times(2)).register(any());
     }
   }
 
