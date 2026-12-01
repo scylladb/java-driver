@@ -78,8 +78,43 @@ public class MapperAnnotationTest extends MapperProcessorTest {
 
     assertThat(compilation)
         .hadErrorContaining(
-            "A mapper in a named package must specify a builderName with a package");
+            "Mapper and builder must both use named packages or both use the unnamed package");
     assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  public void should_reject_leading_dot_builder_for_mapper_in_named_package() {
+    Compilation compilation = compileMapper("test", ".CustomBuilder");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Mapper and builder must both use named packages or both use the unnamed package");
+    assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  public void should_reject_named_builder_for_mapper_in_unnamed_package() {
+    Compilation compilation = compileMapper("", "custom.CustomBuilder");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Mapper and builder must both use named packages or both use the unnamed package");
+    assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  public void should_generate_default_builder_in_unnamed_package() {
+    Compilation compilation =
+        compileWithMapperProcessor(
+            "",
+            TypeSpec.interfaceBuilder("TestMapper")
+                .addModifiers(Modifier.PUBLIC)
+                .addAnnotation(Mapper.class)
+                .build());
+
+    assertThat(compilation).succeededWithoutWarnings();
+    assertThat(compilation)
+        .generatedFile(StandardLocation.SOURCE_OUTPUT, "", "TestMapperBuilder.java");
   }
 
   private Compilation compileMapper(String packageName, String builderName) {
