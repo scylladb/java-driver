@@ -23,6 +23,9 @@ under the License.
 
 Detailed information about the server-side internals for a given query.
 
+For Datadog APM spans and parent context propagation, see [Datadog APM and asynchronous
+execution](../integration/#datadog-apm-and-asynchronous-execution).
+
 * disabled by default, must enable per statement with [Statement.setTracing()] or
   [StatementBuilder.setTracing()].
 * retrieve with [ResultSet.getExecutionInfo().getTracingId()][ExecutionInfo.getTracingId()] and
