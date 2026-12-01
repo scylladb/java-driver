@@ -174,8 +174,11 @@ public class PoolManagerShutdownTest {
     drain();
     onAdmin(() -> eventBus.fire(event));
     CompletableFuture<Void> closed = shutdown();
-    assertThat(closed).isNotDone();
+    if (!forced) {
+      assertThat(closed).isNotDone();
+    }
     onAdmin(() -> initialized.complete(pool));
+    drain();
     closed.get(5, TimeUnit.SECONDS);
     assertThat(init).isCompletedWithValue(null);
     verify(factory, times(1)).init(eq(node), any(), any(), any(), any());
@@ -199,13 +202,51 @@ public class PoolManagerShutdownTest {
   private void assertWaitsForLatePoolClose() throws Exception {
     CompletableFuture<Void> poolClosed = new CompletableFuture<>();
     when(pool.forceCloseAsync()).thenReturn(poolClosed);
-    CompletableFuture<Void> closed = shutdown();
-    assertThat(closed).isNotDone();
-    onAdmin(() -> initialized.complete(pool));
-    drain();
+    CompletableFuture<Void> closed = shutdownWithInitializedPool();
     assertThat(closed).isNotDone();
     onAdmin(() -> poolClosed.complete(null));
     closed.get(5, TimeUnit.SECONDS);
+    assertLatePoolClosed();
+  }
+
+  private CompletableFuture<Void> shutdownWithInitializedPool() throws Exception {
+    AtomicReference<CompletableFuture<Void>> closed = new AtomicReference<>();
+    onAdmin(
+        () -> {
+          // Forced shutdown is queued before the initialization callback, with a completed stage.
+          closed.set(
+              (forced ? manager.forceCloseAsync() : manager.closeAsync()).toCompletableFuture());
+          initialized.complete(pool);
+        });
+    drain();
+    return closed.get();
+  }
+
+  @Test(timeout = 10000)
+  public void should_force_close_with_unresolved_initial_pool() throws Exception {
+    when(metadata.getNodes()).thenReturn(Collections.singletonMap(null, node));
+    manager.init(KEYSPACE);
+    drain();
+    forceCloseWithUnresolvedPool();
+  }
+
+  @Test(timeout = 10000)
+  public void should_force_close_with_unresolved_recreated_pool() throws Exception {
+    startRecreatedPool();
+    forceCloseWithUnresolvedPool();
+  }
+
+  private void forceCloseWithUnresolvedPool() throws Exception {
+    // A custom resolver or asynchronous authenticator can leave initialization pending.
+    if (!forced) {
+      CompletableFuture<Void> gracefullyClosed = shutdown();
+      assertThat(gracefullyClosed).isNotDone();
+    }
+    manager.forceCloseAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertThat(initialized).isNotDone();
+    // A shared admin executor can still deliver a late result after forced shutdown.
+    onAdmin(() -> initialized.complete(pool));
+    drain();
     assertLatePoolClosed();
   }
 
@@ -214,9 +255,7 @@ public class PoolManagerShutdownTest {
     startRecreatedPool();
     CompletableFuture<Void> poolClosed = new CompletableFuture<>();
     when(pool.forceCloseAsync()).thenReturn(poolClosed);
-    CompletableFuture<Void> closed = shutdown();
-    onAdmin(() -> initialized.complete(pool));
-    drain();
+    CompletableFuture<Void> closed = shutdownWithInitializedPool();
     IllegalStateException error = new IllegalStateException("pool close failed");
     onAdmin(() -> poolClosed.completeExceptionally(error));
     drain();

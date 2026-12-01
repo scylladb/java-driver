@@ -916,6 +916,31 @@ public class DefaultSessionPoolsTest {
   }
 
   @Test
+  public void should_force_close_without_waiting_for_recreated_pool_initialization() {
+    when(node2.getState()).thenReturn(NodeState.FORCED_DOWN);
+    ChannelPool pool1 = mockPool(node1);
+    ChannelPool pool3 = mockPool(node3);
+    CompletableFuture<ChannelPool> pendingPool = new CompletableFuture<>();
+    MockChannelPoolFactoryHelper factoryHelper =
+        MockChannelPoolFactoryHelper.builder(channelPoolFactory)
+            .success(node1, KEYSPACE, NodeDistance.LOCAL, pool1)
+            .success(node3, KEYSPACE, NodeDistance.LOCAL, pool3)
+            .pending(node2, KEYSPACE, NodeDistance.LOCAL, pendingPool)
+            .build();
+    CompletionStage<CqlSession> initialized = newSession();
+    assertThatStage(initialized).isSuccess();
+    Session session = CompletableFutures.getCompleted(initialized.toCompletableFuture());
+    eventBus.fire(NodeStateEvent.changed(NodeState.FORCED_DOWN, NodeState.UP, node2));
+    factoryHelper.waitForCall(node2, KEYSPACE, NodeDistance.LOCAL);
+
+    // Stalled user authentication or address resolution must not block Netty shutdown.
+    CompletionStage<Void> closed = session.forceCloseAsync();
+    assertThatStage(closed).isSuccess();
+    assertThatStage(pendingPool).isNotDone();
+    verify(nettyOptions).onClose();
+  }
+
+  @Test
   public void should_set_keyspace_on_all_pools() {
     ChannelPool pool1 = mockPool(node1);
     ChannelPool pool2 = mockPool(node2);

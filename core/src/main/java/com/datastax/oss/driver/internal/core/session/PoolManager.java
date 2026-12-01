@@ -526,18 +526,25 @@ public class PoolManager implements AsyncAutoCloseable {
           logPrefix,
           (closeWasCalled ? "" : "not "));
 
-      if (closeWasCalled) {
-        for (ChannelPool pool : pools.values()) {
-          pool.forceCloseAsync();
+      List<CompletionStage<Void>> closePoolStages = new ArrayList<>(pools.size());
+      for (ChannelPool pool : pools.values()) {
+        closePoolStages.add(pool.forceCloseAsync());
+      }
+      // Initialization can depend on unbounded user authentication or address resolution.
+      // Forced shutdown must be able to reach Netty shutdown without waiting for it.
+      forceCloseInitializedPools(initialPoolStages);
+      forceCloseInitializedPools(pending.values());
+      closePoolStages.addAll(latePoolCloseStages.values());
+      CompletableFutures.whenAllDone(
+          closePoolStages, () -> onAllPoolsClosed(closePoolStages), adminExecutor);
+    }
+
+    private void forceCloseInitializedPools(Collection<CompletionStage<ChannelPool>> poolStages) {
+      for (CompletionStage<ChannelPool> poolStage : poolStages) {
+        CompletableFuture<ChannelPool> poolFuture = poolStage.toCompletableFuture();
+        if (poolFuture.isDone() && !poolFuture.isCompletedExceptionally()) {
+          closeLatePool(CompletableFutures.getCompleted(poolFuture));
         }
-      } else {
-        List<CompletionStage<Void>> closePoolStages = new ArrayList<>(pools.size());
-        for (ChannelPool pool : pools.values()) {
-          closePoolStages.add(pool.forceCloseAsync());
-        }
-        closeInitializingPools(closePoolStages);
-        CompletableFutures.whenAllDone(
-            closePoolStages, () -> onAllPoolsClosed(closePoolStages), adminExecutor);
       }
     }
 
