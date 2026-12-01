@@ -361,6 +361,11 @@ public class InFlightHandlerTest extends ChannelHandlerTestBase {
         channel.pipeline().context(handler), new FrameDecodingException(failed.streamId, cause));
 
     assertThat(failed.getFailure()).isSameAs(cause);
+    // Direct invocation makes close synchronous: the existing channelInactive path notifies the
+    // callback again while clearing the maps. This test preserves that behavior and checks that
+    // exceptionCaught still releases the borrowed id after the maps have been cleared.
+    assertThat(failed.getFailure()).isInstanceOf(ClosedConnectionException.class);
+    assertThat(failed.getFailure()).isNull();
     assertThat(pending.getFailure()).isInstanceOf(ClosedConnectionException.class);
     assertThat(pending.getFailure()).isNull();
     assertThat(handler.getAvailableIds()).isEqualTo(1);
