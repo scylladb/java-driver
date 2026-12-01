@@ -18,6 +18,7 @@
 package com.datastax.oss.driver.internal.core.cql;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -85,6 +86,124 @@ public class DefaultPagingStateTest {
             state(SimpleStatement.newInstance(QUERY, Collections.singletonMap("k", null)))
                 .toBytes())
         .isEqualTo(bound);
+  }
+
+  @Test
+  public void should_distinguish_null_from_all_ones_bound_value() {
+    Statement<?> nullStatement = boundStatement((ByteBuffer) null);
+    Statement<?> allOnesStatement = boundStatement(ByteBuffer.wrap(new byte[] {-1, -1, -1, -1}));
+    assertThat(state(nullStatement).matches(allOnesStatement)).isFalse();
+    assertThat(state(allOnesStatement).matches(nullStatement)).isFalse();
+  }
+
+  @Test
+  public void should_reject_paging_state_from_null_for_negative_one_simple_values() {
+    SimpleStatement nullStatement = SimpleStatement.newInstance(QUERY, (Object) null);
+    SimpleStatement negativeOneStatement = SimpleStatement.newInstance(QUERY, -1);
+    assertThat(state(nullStatement).matches(negativeOneStatement)).isFalse();
+    assertThat(state(negativeOneStatement).matches(nullStatement)).isFalse();
+    assertThatThrownBy(() -> negativeOneStatement.setPagingState(state(nullStatement)))
+        .isInstanceOf(IllegalArgumentException.class);
+    SimpleStatement namedNull =
+        SimpleStatement.newInstance(QUERY, Collections.singletonMap("k", null));
+    SimpleStatement namedNegativeOne =
+        SimpleStatement.newInstance(QUERY, Collections.singletonMap("k", -1));
+    assertThat(state(namedNull).matches(namedNegativeOne)).isFalse();
+    assertThat(state(namedNegativeOne).matches(namedNull)).isFalse();
+    assertThatThrownBy(() -> namedNegativeOne.setPagingState(state(namedNull)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void should_distinguish_two_nulls_from_negative_one_bigint() {
+    assertThat(
+            state(boundStatement(null, null))
+                .matches(
+                    boundStatement(ByteBuffer.wrap(new byte[] {-1, -1, -1, -1, -1, -1, -1, -1}))))
+        .isFalse();
+    assertThat(
+            state(SimpleStatement.newInstance(QUERY, null, null))
+                .matches(SimpleStatement.newInstance(QUERY, -1L)))
+        .isFalse();
+    assertThat(
+            state(SimpleStatement.newInstance(QUERY, -1L))
+                .matches(SimpleStatement.newInstance(QUERY, null, null)))
+        .isFalse();
+  }
+
+  @Test
+  public void should_preserve_null_positions_among_empty_and_ordinary_values() {
+    ByteBuffer empty = ByteBuffer.allocate(0);
+    ByteBuffer value = ByteBuffer.wrap(new byte[] {42});
+    Statement<?> nullFirst = boundStatement(null, empty, value);
+    Statement<?> nullSecond = boundStatement(empty, null, value);
+    Statement<?> nullLast = boundStatement(empty, value, null);
+    assertRoundTrip(nullFirst);
+    assertRoundTrip(nullSecond);
+    assertRoundTrip(nullLast);
+    assertThat(state(nullFirst).matches(nullSecond)).isFalse();
+    assertThat(state(nullSecond).matches(nullLast)).isFalse();
+    assertThat(state(nullLast).matches(nullFirst)).isFalse();
+    assertThat(state(SimpleStatement.newInstance(QUERY, null, "", "*")).toBytes())
+        .isEqualTo(state(nullFirst).toBytes());
+    assertThat(state(SimpleStatement.newInstance(QUERY, "", null, "*")).toBytes())
+        .isEqualTo(state(nullSecond).toBytes());
+  }
+
+  @Test
+  public void should_round_trip_null_bitmap_spanning_multiple_bytes() {
+    ByteBuffer[] first = new ByteBuffer[10];
+    Arrays.fill(first, ByteBuffer.allocate(0));
+    first[0] = null;
+    first[8] = null;
+    ByteBuffer[] second = first.clone();
+    second[8] = ByteBuffer.allocate(0);
+    second[9] = null;
+    assertRoundTrip(boundStatement(first));
+    assertRoundTrip(boundStatement(second));
+    assertThat(state(boundStatement(first)).matches(boundStatement(second))).isFalse();
+  }
+
+  @Test
+  public void should_match_previously_serialized_non_null_state() {
+    // Known legacy query/values/raw-state checksum, before null metadata was supported.
+    DefaultPagingState legacy =
+        DefaultPagingState.fromString("00030010010203c0c5e169c536c9b330295d6ad87ff5b20005");
+    assertThat(legacy.matches(boundStatement(ByteBuffer.wrap(new byte[] {42, 43})))).isTrue();
+    assertThat(state(boundStatement(ByteBuffer.wrap(new byte[] {42, 43}))).toBytes())
+        .isEqualTo(legacy.toBytes());
+  }
+
+  @Test
+  public void should_keep_empty_non_null_states_compatible() {
+    Statement<?> noValues = boundStatement();
+    Statement<?> emptyValues =
+        boundStatement(ByteBuffer.allocate(0), ProtocolConstants.UNSET_VALUE);
+    assertRoundTrip(noValues);
+    assertRoundTrip(emptyValues);
+    assertThat(ByteBuffer.wrap(state(noValues).toBytes()).getShort(2)).isEqualTo((short) 16);
+    assertThat(state(emptyValues).toBytes()).isEqualTo(state(noValues).toBytes());
+  }
+
+  @Test
+  public void should_apply_nullable_safe_state_as_original_raw_state() {
+    SimpleStatement statement = SimpleStatement.newInstance(QUERY, (Object) null);
+    DefaultPagingState state = state(statement);
+    assertThat(state.getRawPagingState()).isSameAs(RAW_STATE);
+    assertThat(statement.setPagingState(state).getPagingState()).isSameAs(RAW_STATE);
+    DefaultPagingState deserialized = DefaultPagingState.fromBytes(state.toBytes());
+    assertThat(statement.setPagingState(deserialized).getPagingState()).isEqualTo(RAW_STATE);
+  }
+
+  @Test
+  public void should_fit_null_bitmap_for_maximum_protocol_value_count() {
+    // Values.writePositionalValues encodes the count in an unsigned short.
+    ByteBuffer[] values = new ByteBuffer[65535];
+    Arrays.fill(values, ByteBuffer.allocate(0));
+    values[values.length - 1] = null;
+    DefaultPagingState state = state(boundStatement(values));
+    assertThat(ByteBuffer.wrap(state.toBytes()).getShort(2)).isEqualTo((short) (16 + 8192));
+    assertRoundTrip(boundStatement(values));
   }
 
   @Test
