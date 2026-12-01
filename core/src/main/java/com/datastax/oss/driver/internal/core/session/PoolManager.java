@@ -162,7 +162,7 @@ public class PoolManager implements AsyncAutoCloseable {
   @NonNull
   @Override
   public CompletionStage<Void> forceCloseAsync() {
-    RunOrSchedule.on(adminExecutor, singleThreaded::forceClose);
+    adminExecutor.submit(singleThreaded::forceClose).addListener(UncaughtExceptions::log);
     return singleThreaded.closeFuture;
   }
 
@@ -251,7 +251,11 @@ public class PoolManager implements AsyncAutoCloseable {
           LOG.debug("[{}] Pool to {} reports an invalid keyspace", logPrefix, pool.getNode());
         }
         allInvalidKeyspaces &= invalidKeyspace;
-        pools.put(pool.getNode(), pool);
+        if (closeWasCalled || forceCloseWasCalled) {
+          pool.forceCloseAsync();
+        } else {
+          pools.put(pool.getNode(), pool);
+        }
       }
       if (allInvalidKeyspaces) {
         initFuture.completeExceptionally(
@@ -391,9 +395,10 @@ public class PoolManager implements AsyncAutoCloseable {
     private void onPoolInitialized(ChannelPool pool) {
       assert adminExecutor.inEventLoop();
       Node node = pool.getNode();
-      if (closeWasCalled) {
+      if (closeWasCalled || forceCloseWasCalled) {
         LOG.debug(
             "[{}] Session closed while a pool to {} was initializing, closing it", logPrefix, node);
+        pending.remove(node);
         pool.forceCloseAsync();
       } else {
         LOG.debug("[{}] New pool to {} initialized", logPrefix, node);
@@ -437,6 +442,10 @@ public class PoolManager implements AsyncAutoCloseable {
       assert adminExecutor.inEventLoop();
       Node node = pool.getNode();
       pending.remove(node);
+      if (closeWasCalled || forceCloseWasCalled) {
+        pool.forceCloseAsync();
+        return;
+      }
       pools.put(node, pool);
       DistanceEvent distanceEvent = pendingDistanceEvents.remove(node);
       NodeStateEvent stateEvent = pendingStateEvents.remove(node);
@@ -458,7 +467,7 @@ public class PoolManager implements AsyncAutoCloseable {
 
     private void setKeyspace(CqlIdentifier newKeyspace, CompletableFuture<Void> doneFuture) {
       assert adminExecutor.inEventLoop();
-      if (closeWasCalled) {
+      if (closeWasCalled || forceCloseWasCalled) {
         doneFuture.complete(null);
         return;
       }
@@ -497,6 +506,9 @@ public class PoolManager implements AsyncAutoCloseable {
         return;
       }
       forceCloseWasCalled = true;
+      context.getEventBus().unregister(distanceListenerKey, DistanceEvent.class);
+      context.getEventBus().unregister(stateListenerKey, NodeStateEvent.class);
+      context.getEventBus().unregister(topologyListenerKey, TopologyEvent.class);
       LOG.debug(
           "[{}] Starting forced shutdown (was {}closed before)",
           logPrefix,
