@@ -169,7 +169,7 @@ public class MapperProcessor extends AbstractProcessor {
         return (tabs ? "\t" : " ").repeat(amount);
       } catch (IllegalArgumentException e) {
         messager.warn(
-            "Could not parse %s: expected a non-negative integer, got '%s'. Defaulting to %s.",
+            "Could not parse %s: expected an integer between 0 and 2147483647, got '%s'. Defaulting to %s.",
             INDENT_AMOUNT_OPTION, amountSpec, tabs ? "1 tab" : "2 spaces");
       }
     }

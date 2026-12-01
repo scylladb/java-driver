@@ -25,10 +25,10 @@ import com.squareup.javapoet.TypeSpec;
 import com.tngtech.java.junit.dataprovider.DataProvider;
 import com.tngtech.java.junit.dataprovider.DataProviderRunner;
 import com.tngtech.java.junit.dataprovider.UseDataProvider;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.lang.model.element.Modifier;
+import javax.tools.StandardLocation;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -48,8 +48,7 @@ public class MapperProcessorOptionsTest extends MapperProcessorTest {
 
   @Test
   @UseDataProvider("validIndents")
-  public void should_generate_with_configured_indent(String amount, boolean tabs, String indent)
-      throws IOException {
+  public void should_generate_with_configured_indent(String amount, boolean tabs, String indent) {
     Compilation compilation = compileWithIndent(amount, tabs);
     assertThat(compilation).succeededWithoutWarnings();
     assertGeneratedIndent(compilation, indent);
@@ -71,14 +70,13 @@ public class MapperProcessorOptionsTest extends MapperProcessorTest {
 
   @Test
   @UseDataProvider("invalidIndents")
-  public void should_warn_and_generate_with_default_indent(String amount, boolean tabs)
-      throws IOException {
+  public void should_warn_and_generate_with_default_indent(String amount, boolean tabs) {
     Compilation compilation = compileWithIndent(amount, tabs);
     assertThat(compilation).succeeded();
     assertThat(compilation).hadWarningCount(1);
     assertThat(compilation)
         .hadWarningContaining(
-            "Could not parse com.datastax.oss.driver.mapper.indent: expected a non-negative integer, got '"
+            "Could not parse com.datastax.oss.driver.mapper.indent: expected an integer between 0 and 2147483647, got '"
                 + amount
                 + "'. Defaulting to "
                 + (tabs ? "1 tab" : "2 spaces")
@@ -103,14 +101,10 @@ public class MapperProcessorOptionsTest extends MapperProcessorTest {
             .build());
   }
 
-  private void assertGeneratedIndent(Compilation compilation, String indent) throws IOException {
-    String source =
-        compilation
-            .generatedSourceFile("test.TestMapperBuilder")
-            .get()
-            .getCharContent(false)
-            .toString();
-    org.assertj.core.api.Assertions.assertThat(source)
+  private void assertGeneratedIndent(Compilation compilation, String indent) {
+    assertThat(compilation)
+        .generatedFile(StandardLocation.SOURCE_OUTPUT, "test", "TestMapperBuilder.java")
+        .contentsAsUtf8String()
         .contains("\n" + indent + "public TestMapperBuilder(CqlSession session) {");
   }
 }
