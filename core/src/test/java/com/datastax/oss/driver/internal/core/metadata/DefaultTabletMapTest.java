@@ -14,11 +14,21 @@ import com.datastax.oss.driver.internal.core.context.InternalDriverContext;
 import com.datastax.oss.driver.internal.core.metrics.MetricsFactory;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
+import java.lang.reflect.Constructor;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Test;
 import org.testng.Assert;
 
@@ -122,6 +132,74 @@ public class DefaultTabletMapTest {
         tabletMap.getTablet(CqlIdentifier.fromCql("ks"), CqlIdentifier.fromCql("tab"), 456);
     Assert.assertEquals(result.getShardForNode(node1), 1);
     Assert.assertEquals(result.getShardForNode(node2), 2);
+  }
+
+  @Test
+  public void should_complete_lookup_during_table_removal() throws Exception {
+    assertLookupDuringRemoval(false);
+  }
+
+  @Test
+  public void should_complete_lookup_during_keyspace_removal() throws Exception {
+    assertLookupDuringRemoval(true);
+  }
+
+  private void assertLookupDuringRemoval(boolean removeKeyspace) throws Exception {
+    CountDownLatch captured = new CountDownLatch(1);
+    CountDownLatch removed = new CountDownLatch(1);
+    AtomicBoolean firstLookup = new AtomicBoolean(true);
+    ConcurrentMap<KeyspaceTableNamePair, ConcurrentSkipListSet<Tablet>> mapping =
+        new ConcurrentHashMap<KeyspaceTableNamePair, ConcurrentSkipListSet<Tablet>>() {
+          @Override
+          public ConcurrentSkipListSet<Tablet> get(Object key) {
+            ConcurrentSkipListSet<Tablet> tablets = super.get(key);
+            if (firstLookup.compareAndSet(true, false)) {
+              captured.countDown();
+              try {
+                assertThat(removed.await(5, TimeUnit.SECONDS)).isTrue();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+              }
+            }
+            return tablets;
+          }
+        };
+    Constructor<DefaultTabletMap> constructor =
+        DefaultTabletMap.class.getDeclaredConstructor(ConcurrentMap.class);
+    constructor.setAccessible(true);
+    TabletMap tabletMap = constructor.newInstance(mapping);
+    Tablet tablet = tablet(0, 10);
+    tabletMap.addTablet(KS, TABLE, tablet);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<Tablet> lookup = executor.submit(() -> tabletMap.getTablet(KS, TABLE, 5));
+      assertThat(captured.await(5, TimeUnit.SECONDS)).isTrue();
+      if (removeKeyspace) {
+        tabletMap.removeByKeyspace(KS);
+      } else {
+        tabletMap.removeByTable(KS, TABLE);
+      }
+      assertThat(mapping).doesNotContainKey(key(KS, TABLE));
+      removed.countDown();
+      assertThat(lookup.get(5, TimeUnit.SECONDS)).isSameAs(tablet);
+      assertThat(tabletMap.getTablet(KS, TABLE, 5)).isNull();
+    } finally {
+      removed.countDown();
+      executor.shutdownNow();
+      assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+    }
+  }
+
+  @Test
+  public void should_return_null_for_missing_empty_or_uncovered_tablets() {
+    TabletMap tabletMap = DefaultTabletMap.emptyMap();
+    assertThat(tabletMap.getTablet(KS, TABLE, 5)).isNull();
+    tabletMap.getMapping().put(key(KS, TABLE), new ConcurrentSkipListSet<>());
+    assertThat(tabletMap.getTablet(KS, TABLE, 5)).isNull();
+    tabletMap.addTablet(KS, TABLE, tablet(0, 10));
+    assertThat(tabletMap.getTablet(KS, TABLE, -1)).isNull();
+    assertThat(tabletMap.getTablet(KS, TABLE, 11)).isNull();
   }
 
   // --- Removal --------------------------------------------------------------------------------
