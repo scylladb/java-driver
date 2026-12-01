@@ -71,7 +71,7 @@ public class BatchStatementBuilder extends StatementBuilder<BatchStatementBuilde
 
   /**
    * Sets the CQL keyspace to execute this batch in. Shortcut for {@link #setKeyspace(CqlIdentifier)
-   * setKeyspace(CqlIdentifier.fromCql(keyspaceName))}.
+   * setKeyspace(CqlIdentifier.fromCql(keyspaceName))} for non-null names.
    *
    * @return this builder; never {@code null}.
    */
