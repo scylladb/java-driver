@@ -111,6 +111,24 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
     this.responseTimes = new MapMaker().weakKeys().makeMap();
   }
 
+  @Override
+  public void onUp(@NonNull Node node) {
+    upTimes.put(node, nanoTime());
+    super.onUp(node);
+  }
+
+  @Override
+  public void onDown(@NonNull Node node) {
+    upTimes.remove(node);
+    super.onDown(node);
+  }
+
+  @Override
+  public void onRemove(@NonNull Node node) {
+    upTimes.remove(node);
+    super.onRemove(node);
+  }
+
   @NonNull
   @Override
   public Optional<RequestTracker> getRequestTracker() {
@@ -222,7 +240,7 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
       Long upTimeNanos = upTimes.get(node);
       if (upTimeNanos != null
           && now - upTimeNanos - NEWLY_UP_INTERVAL_NANOS < 0
-          && upTimeNanos - mostRecentUpTimeNanos > 0) {
+          && (newestUpReplica == null || upTimeNanos - mostRecentUpTimeNanos > 0)) {
         newestUpReplica = node;
         mostRecentUpTimeNanos = upTimeNanos;
       }

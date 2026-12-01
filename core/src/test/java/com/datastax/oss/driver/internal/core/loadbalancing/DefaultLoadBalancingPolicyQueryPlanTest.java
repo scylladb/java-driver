@@ -36,6 +36,7 @@ import static org.mockito.Mockito.times;
 
 import com.datastax.oss.driver.api.core.RequestRoutingType;
 import com.datastax.oss.driver.api.core.metadata.Node;
+import com.datastax.oss.driver.api.core.metadata.NodeState;
 import com.datastax.oss.driver.internal.core.pool.ChannelPool;
 import com.datastax.oss.driver.internal.core.util.ArrayUtils;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
@@ -44,6 +45,7 @@ import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableSet;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLongArray;
 import org.junit.Before;
 import org.junit.Test;
@@ -94,6 +96,140 @@ public class DefaultLoadBalancingPolicyQueryPlanTest extends BasicLoadBalancingP
     // This assertion relies on defaultPolicy.getLiveNodes() preserving insertion order.
     assertThat(defaultPolicy.getLiveNodes().dc("dc1"))
         .containsExactly(node1, node2, node3, node4, node5);
+  }
+
+  @Test
+  public void should_not_treat_initial_nodes_as_newly_up() {
+    given(node1.getState()).willReturn(NodeState.UP);
+    given(node3.getState()).willReturn(NodeState.UNKNOWN);
+    given(node5.getState()).willReturn(NodeState.DOWN);
+    defaultPolicy = createAndInitPolicy();
+
+    assertThat(defaultPolicy.upTimes).isEmpty();
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).contains(node1, node3).doesNotContain(node5);
+    // An addition replayed after initialization must preserve an already-UP member.
+    defaultPolicy.onAdd(node1);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).contains(node1);
+    assertThat(defaultPolicy.upTimes).isEmpty();
+  }
+
+  @Test
+  public void should_deprioritize_replica_after_up_callback() {
+    givenThreeReplicas();
+    defaultPolicy.onUp(node1);
+
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node3, node5, node1);
+  }
+
+  @Test
+  public void should_record_up_time_before_publishing_live_node() {
+    defaultPolicy.onDown(node1);
+    willAnswer(
+            invocation -> {
+              assertThat(defaultPolicy.upTimes).containsEntry(node1, nanoTime);
+              assertThat(defaultPolicy.getLiveNodes().dc("dc1")).doesNotContain(node1);
+              return null;
+            })
+        .given(distanceReporter)
+        .setDistance(any(), any());
+
+    defaultPolicy.onUp(node1);
+
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).contains(node1);
+  }
+
+  @Test
+  public void should_clear_up_time_on_down_and_refresh_it_on_next_up() {
+    defaultPolicy.onUp(node1);
+    assertThat(defaultPolicy.upTimes).containsEntry(node1, nanoTime);
+
+    defaultPolicy.onDown(node1);
+    assertThat(defaultPolicy.upTimes).doesNotContainKey(node1);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).doesNotContain(node1);
+
+    nanoTime += TimeUnit.MINUTES.toNanos(2);
+    defaultPolicy.onUp(node1);
+    assertThat(defaultPolicy.upTimes).containsEntry(node1, nanoTime);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).contains(node1);
+  }
+
+  @Test
+  public void should_clear_up_time_on_remove_and_wait_for_up_after_add() {
+    defaultPolicy.onUp(node1);
+    assertThat(defaultPolicy.upTimes).containsKey(node1);
+
+    defaultPolicy.onRemove(node1);
+    assertThat(defaultPolicy.upTimes).doesNotContainKey(node1);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).doesNotContain(node1);
+
+    defaultPolicy.onAdd(node1);
+    assertThat(defaultPolicy.upTimes).doesNotContainKey(node1);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).doesNotContain(node1);
+
+    defaultPolicy.onUp(node1);
+    assertThat(defaultPolicy.upTimes).containsEntry(node1, nanoTime);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).contains(node1);
+  }
+
+  @Test
+  public void should_clear_up_time_for_ignored_node() {
+    defaultPolicy.onDown(node1);
+    given(node1.getDatacenter()).willReturn("dc2");
+    defaultPolicy.onUp(node1);
+    assertThat(defaultPolicy.upTimes).containsKey(node1);
+    assertThat(defaultPolicy.getLiveNodes().dc("dc1")).doesNotContain(node1);
+
+    defaultPolicy.onDown(node1);
+    assertThat(defaultPolicy.upTimes).doesNotContainKey(node1);
+    defaultPolicy.onUp(node1);
+    defaultPolicy.onRemove(node1);
+    assertThat(defaultPolicy.upTimes).doesNotContainKey(node1);
+  }
+
+  @Test
+  public void should_stop_deprioritizing_at_one_minute() {
+    givenThreeReplicas();
+    defaultPolicy.onUp(node1);
+    nanoTime += TimeUnit.MINUTES.toNanos(1) - 1;
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node3, node5, node1);
+
+    nanoTime++;
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node1, node3, node5);
+    nanoTime++;
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node1, node3, node5);
+  }
+
+  @Test
+  public void should_deprioritize_newest_replica_with_negative_clock_origin() {
+    givenThreeReplicas();
+    nanoTime = -100;
+    defaultPolicy.onUp(node1);
+    nanoTime++;
+    defaultPolicy.onUp(node3);
+    nanoTime++;
+
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node1, node5, node3);
+  }
+
+  @Test
+  public void should_deprioritize_newest_replica_across_clock_wraparound() {
+    givenThreeReplicas();
+    nanoTime = Long.MAX_VALUE - 1;
+    defaultPolicy.onUp(node3);
+    nanoTime += 3;
+    defaultPolicy.onUp(node1);
+    nanoTime += TimeUnit.MINUTES.toNanos(1) - 1;
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node3, node5, node1);
+
+    nanoTime++;
+    assertThat(defaultPolicy.newQueryPlan(request, session)).startsWith(node1, node3, node5);
+  }
+
+  private void givenThreeReplicas() {
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3, node5));
   }
 
   @Test
