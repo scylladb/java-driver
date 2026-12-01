@@ -872,6 +872,8 @@ public class DefaultSessionPoolsTest {
     ChannelPool pool1 = mockPool(node1);
     ChannelPool pool2 = mockPool(node2);
     CompletableFuture<ChannelPool> pool2Future = new CompletableFuture<>();
+    CompletableFuture<Void> pool2Closed = new CompletableFuture<>();
+    when(pool2.forceCloseAsync()).thenReturn(pool2Closed);
     ChannelPool pool3 = mockPool(node3);
     MockChannelPoolFactoryHelper factoryHelper =
         MockChannelPoolFactoryHelper.builder(channelPoolFactory)
@@ -896,13 +898,21 @@ public class DefaultSessionPoolsTest {
 
     // but the session gets closed before pool init completes
     CompletionStage<Void> closeFuture = session.closeAsync();
-    assertThatStage(closeFuture).isSuccess();
+    verify(pool1, VERIFY_TIMEOUT).closeAsync();
+    assertThatStage(closeFuture).isNotDone();
+    verify(nettyOptions, never()).onClose();
 
     // now pool init completes
     pool2Future.complete(pool2);
 
     // Pool should have been closed
     verify(pool2, VERIFY_TIMEOUT).forceCloseAsync();
+    assertThatStage(closeFuture).isNotDone();
+    verify(nettyOptions, never()).onClose();
+
+    pool2Closed.complete(null);
+    assertThatStage(closeFuture).isSuccess();
+    verify(nettyOptions).onClose();
   }
 
   @Test

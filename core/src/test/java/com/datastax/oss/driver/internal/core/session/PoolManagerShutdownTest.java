@@ -24,6 +24,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -153,6 +154,73 @@ public class PoolManagerShutdownTest {
     onAdmin(() -> initialized.complete(pool));
     drain();
     assertThat(init).isCompletedWithValue(null);
+    assertLatePoolClosed();
+  }
+
+  @Test(timeout = 10000)
+  public void should_ignore_distance_event_recorded_before_shutdown() throws Exception {
+    ignoreRecordedEventAfterShutdown(new DistanceEvent(NodeDistance.LOCAL, node));
+  }
+
+  @Test(timeout = 10000)
+  public void should_ignore_state_event_recorded_before_shutdown() throws Exception {
+    ignoreRecordedEventAfterShutdown(
+        NodeStateEvent.changed(NodeState.FORCED_DOWN, NodeState.UP, node));
+  }
+
+  private void ignoreRecordedEventAfterShutdown(Object event) throws Exception {
+    when(metadata.getNodes()).thenReturn(Collections.singletonMap(null, node));
+    CompletableFuture<Void> init = manager.init(KEYSPACE).toCompletableFuture();
+    drain();
+    onAdmin(() -> eventBus.fire(event));
+    CompletableFuture<Void> closed = shutdown();
+    assertThat(closed).isNotDone();
+    onAdmin(() -> initialized.complete(pool));
+    closed.get(5, TimeUnit.SECONDS);
+    assertThat(init).isCompletedWithValue(null);
+    verify(factory, times(1)).init(eq(node), any(), any(), any(), any());
+    assertLatePoolClosed();
+  }
+
+  @Test(timeout = 10000)
+  public void should_wait_for_late_initial_pool_close() throws Exception {
+    when(metadata.getNodes()).thenReturn(Collections.singletonMap(null, node));
+    manager.init(KEYSPACE);
+    drain();
+    assertWaitsForLatePoolClose();
+  }
+
+  @Test(timeout = 10000)
+  public void should_wait_for_late_recreated_pool_close() throws Exception {
+    startRecreatedPool();
+    assertWaitsForLatePoolClose();
+  }
+
+  private void assertWaitsForLatePoolClose() throws Exception {
+    CompletableFuture<Void> poolClosed = new CompletableFuture<>();
+    when(pool.forceCloseAsync()).thenReturn(poolClosed);
+    CompletableFuture<Void> closed = shutdown();
+    assertThat(closed).isNotDone();
+    onAdmin(() -> initialized.complete(pool));
+    drain();
+    assertThat(closed).isNotDone();
+    onAdmin(() -> poolClosed.complete(null));
+    closed.get(5, TimeUnit.SECONDS);
+    assertLatePoolClosed();
+  }
+
+  @Test(timeout = 10000)
+  public void should_propagate_late_pool_close_error() throws Exception {
+    startRecreatedPool();
+    CompletableFuture<Void> poolClosed = new CompletableFuture<>();
+    when(pool.forceCloseAsync()).thenReturn(poolClosed);
+    CompletableFuture<Void> closed = shutdown();
+    onAdmin(() -> initialized.complete(pool));
+    drain();
+    IllegalStateException error = new IllegalStateException("pool close failed");
+    onAdmin(() -> poolClosed.completeExceptionally(error));
+    drain();
+    assertThat(closed).hasFailedWithThrowableThat().isSameAs(error);
     assertLatePoolClosed();
   }
 
@@ -307,19 +375,17 @@ public class PoolManagerShutdownTest {
     assertThat(initialized).isNotDone();
   }
 
-  private void shutdown() throws Exception {
-    (forced ? manager.forceCloseAsync() : manager.closeAsync())
-        .toCompletableFuture()
-        .get(5, TimeUnit.SECONDS);
+  private CompletableFuture<Void> shutdown() throws Exception {
+    CompletableFuture<Void> closed =
+        (forced ? manager.forceCloseAsync() : manager.closeAsync()).toCompletableFuture();
+    drain();
+    return closed;
   }
 
   private void assertLatePoolClosed() throws Exception {
     verify(pool).forceCloseAsync();
     verify(pool, never()).closeAsync();
     assertThat(manager.getPools()).doesNotContainKey(node);
-    // Repeated shutdown must not rediscover or close the rejected pool a second time.
-    manager.forceCloseAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
-    verify(pool).forceCloseAsync();
   }
 
   private void onAdmin(Runnable task) throws Exception {

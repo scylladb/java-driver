@@ -44,7 +44,9 @@ import io.netty.util.concurrent.EventExecutor;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -182,6 +184,9 @@ public class PoolManager implements AsyncAutoCloseable {
     private final ReplayingEventFilter<NodeStateEvent> stateEventFilter =
         new ReplayingEventFilter<>(this::processStateEvent);
     private final Object topologyListenerKey;
+    private List<CompletionStage<ChannelPool>> initialPoolStages = Collections.emptyList();
+    private final IdentityHashMap<ChannelPool, CompletionStage<Void>> latePoolCloseStages =
+        new IdentityHashMap<>();
     // The pools that we have opened but have not finished initializing yet
     private final Map<Node, CompletionStage<ChannelPool>> pending = new HashMap<>();
     // If we receive events while a pool is initializing, the last one is stored here
@@ -224,6 +229,7 @@ public class PoolManager implements AsyncAutoCloseable {
 
       Collection<Node> nodes = context.getMetadataManager().getMetadata().getNodes().values();
       List<CompletionStage<ChannelPool>> poolStages = new ArrayList<>(nodes.size());
+      initialPoolStages = poolStages;
       for (Node node : nodes) {
         NodeDistance distance = node.getDistance();
         if (distance == NodeDistance.IGNORED) {
@@ -252,11 +258,12 @@ public class PoolManager implements AsyncAutoCloseable {
         }
         allInvalidKeyspaces &= invalidKeyspace;
         if (closeWasCalled || forceCloseWasCalled) {
-          pool.forceCloseAsync();
+          closeLatePool(pool);
         } else {
           pools.put(pool.getNode(), pool);
         }
       }
+      initialPoolStages = Collections.emptyList();
       if (allInvalidKeyspaces) {
         initFuture.completeExceptionally(
             new InvalidKeyspaceException("Invalid keyspace " + keyspace.asCql(true)));
@@ -281,7 +288,10 @@ public class PoolManager implements AsyncAutoCloseable {
 
     private void processDistanceEvent(DistanceEvent event) {
       assert adminExecutor.inEventLoop();
-      // no need to check closeWasCalled, because we stop listening for events one closed
+      // Events recorded during initialization can be replayed after shutdown.
+      if (closeWasCalled || forceCloseWasCalled) {
+        return;
+      }
       DefaultNode node = event.node;
       NodeDistance newDistance = event.distance;
       if (pending.containsKey(node)) {
@@ -323,7 +333,10 @@ public class PoolManager implements AsyncAutoCloseable {
 
     private void processStateEvent(NodeStateEvent event) {
       assert adminExecutor.inEventLoop();
-      // no need to check closeWasCalled, because we stop listening for events once closed
+      // Events recorded during initialization can be replayed after shutdown.
+      if (closeWasCalled || forceCloseWasCalled) {
+        return;
+      }
       DefaultNode node = event.node;
       NodeState oldState = event.oldState;
       NodeState newState = event.newState;
@@ -396,10 +409,8 @@ public class PoolManager implements AsyncAutoCloseable {
       assert adminExecutor.inEventLoop();
       Node node = pool.getNode();
       if (closeWasCalled || forceCloseWasCalled) {
-        LOG.debug(
-            "[{}] Session closed while a pool to {} was initializing, closing it", logPrefix, node);
         pending.remove(node);
-        pool.forceCloseAsync();
+        closeLatePool(pool);
       } else {
         LOG.debug("[{}] New pool to {} initialized", logPrefix, node);
         if (Objects.equals(keyspace, pool.getInitialKeyspaceName())) {
@@ -443,7 +454,7 @@ public class PoolManager implements AsyncAutoCloseable {
       Node node = pool.getNode();
       pending.remove(node);
       if (closeWasCalled || forceCloseWasCalled) {
-        pool.forceCloseAsync();
+        closeLatePool(pool);
         return;
       }
       pools.put(node, pool);
@@ -496,6 +507,7 @@ public class PoolManager implements AsyncAutoCloseable {
       for (ChannelPool pool : pools.values()) {
         closePoolStages.add(pool.closeAsync());
       }
+      closeInitializingPools(closePoolStages);
       CompletableFutures.whenAllDone(
           closePoolStages, () -> onAllPoolsClosed(closePoolStages), adminExecutor);
     }
@@ -523,9 +535,32 @@ public class PoolManager implements AsyncAutoCloseable {
         for (ChannelPool pool : pools.values()) {
           closePoolStages.add(pool.forceCloseAsync());
         }
+        closeInitializingPools(closePoolStages);
         CompletableFutures.whenAllDone(
             closePoolStages, () -> onAllPoolsClosed(closePoolStages), adminExecutor);
       }
+    }
+
+    private void closeInitializingPools(List<CompletionStage<Void>> closePoolStages) {
+      for (CompletionStage<ChannelPool> poolStage : initialPoolStages) {
+        closePoolStages.add(poolStage.thenComposeAsync(this::closeLatePool, adminExecutor));
+      }
+      for (CompletionStage<ChannelPool> poolStage : pending.values()) {
+        closePoolStages.add(poolStage.thenComposeAsync(this::closeLatePool, adminExecutor));
+      }
+    }
+
+    private CompletionStage<Void> closeLatePool(ChannelPool pool) {
+      assert adminExecutor.inEventLoop();
+      return latePoolCloseStages.computeIfAbsent(
+          pool,
+          latePool -> {
+            LOG.debug(
+                "[{}] Session closed while a pool to {} was initializing, closing it",
+                logPrefix,
+                latePool.getNode());
+            return latePool.forceCloseAsync();
+          });
     }
 
     private void onAllPoolsClosed(List<CompletionStage<Void>> closePoolStages) {
