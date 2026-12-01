@@ -24,6 +24,8 @@ under the License.
 * sample project structures for Maven and Gradle.
 * explanations about [driver dependencies](#driver-dependencies) and when they can be manually
   excluded.
+* troubleshooting [Datadog APM spans](#datadog-apm-and-asynchronous-execution) across asynchronous
+  execution boundaries.
 
 Note: guidelines to build a GraalVM native image can be found [here](../graalvm).
 
@@ -341,6 +343,67 @@ If your build tool can't fetch dependencies from Maven central, we publish a bin
 
 The driver and its dependencies must be in the compile-time classpath. Application resources, such
 as `application.conf` and `logback.xml` in our previous examples, must be in the runtime classpath.
+
+### Datadog APM and asynchronous execution
+
+Datadog's Cassandra instrumentation creates `cassandra.query` spans for driver calls. With
+`dd-java-agent` 1.68.0 and `com.scylladb:java-driver-core` 4.19.4.0, the agent wraps the session in
+`datadog.trace.instrumentation.datastax.cassandra4.TracingSession` and instruments
+`executeAsync(...)`. The driver retains the `com.datastax.oss.driver.*` package names; the
+`com.scylladb` Maven group ID does not by itself prevent instrumentation.
+
+An asynchronous call can produce a database span that is absent from the request's waterfall
+because it belongs to a separate trace. The parent context must be active when `executeAsync(...)`
+is called: Datadog starts the database span before invoking the underlying driver. If a scheduler
+loses the context before that call, the database span starts a new trace. Completing the returned
+`CompletionStage` later does not change the span's parent.
+
+With the versions above, the following execution paths have different results:
+
+| Execution path | Parent of the database span |
+| --- | --- |
+| Call on the thread with the active request span | Request span |
+| Standard Java executor with Datadog's executor instrumentation enabled | Request span |
+| Pre-started worker receiving tasks through a plain queue, without context propagation | None |
+
+A plain queue handoff does not pass through the executor submission hooks. The application must
+capture the tracing context when scheduling a task, activate it on the worker before calling the
+driver, and restore the worker's previous context afterward. Use the tracing library's context
+propagation API for this. The driver cannot reconstruct a parent context that is already absent
+when the call reaches it.
+
+#### ZIO
+
+In `dd-java-agent` 1.68.0, Datadog's ZIO 2 integration is experimental and
+[disabled by default][datadog-zio-instrumentation]. Enable it at JVM startup with:
+
+```text
+-Ddd.integration.zio.experimental.enabled=true
+```
+
+With Java 11 and the agent and driver versions above, a ZIO effect that suspends and resumes
+before calling `executeAsync(...)` loses the parent with this integration disabled. Enabling it
+preserved the parent in tests with Scala 2.13.16 and ZIO 2.0.21 and 2.1.14. These tests cover a
+single effect across suspension; validate the integration with your application's ZIO version
+and execution paths. Datadog's [own test configuration][datadog-zio-tests] notes failures in its
+broader suite from ZIO 2.1.
+
+#### Troubleshooting missing spans
+
+1. Enable Datadog debug logging with `DD_TRACE_DEBUG=true` and inspect the Cassandra instrumentation
+   and muzzle compatibility messages. In a minimal application without other session wrappers,
+   `session.getClass().getName()` can help confirm that the agent installed `TracingSession`.
+2. Check for a completed `cassandra.query` span and compare its trace ID and parent span ID with
+   the request span. A different trace ID and a parent ID of zero indicate a separate root trace.
+3. Check the active tracing context immediately before `executeAsync(...)` on the thread that
+   actually calls it. Compare a direct call, a standard executor, and the application's scheduler
+   to locate the handoff that loses the context.
+
+These APM spans are separate from [server-side query tracing](../tracing/). Enabling
+`Statement.setTracing(true)` does not propagate an APM parent context.
+
+[datadog-zio-instrumentation]: https://github.com/DataDog/dd-trace-java/blob/v1.68.0/dd-java-agent/instrumentation/zio/zio-2.0/src/main/java/datadog/trace/instrumentation/zio/v2_0/ZioRuntimeInstrumentation.java
+[datadog-zio-tests]: https://github.com/DataDog/dd-trace-java/blob/v1.68.0/dd-java-agent/instrumentation/zio/zio-2.0/build.gradle
 
 ### JPMS support
 

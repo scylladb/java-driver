@@ -62,6 +62,13 @@ use a fully asynchronous programming model (chaining callbacks instead of blocki
 At any rate, `CompletionStage` has a `toCompletableFuture()` method. In current JDK versions, every
 `CompletionStage` is a `CompletableFuture`, so the conversion has no performance overhead.
 
+### Why are Datadog database spans missing from my request trace?
+
+A `cassandra.query` span can be created on a separate trace if the application's scheduler loses
+the active parent context before calling the driver. See [Datadog APM and asynchronous
+execution](../manual/core/integration/#datadog-apm-and-asynchronous-execution) for troubleshooting
+steps and the tested ZIO configuration.
+
 ### Where is `DowngradingConsistencyRetryPolicy` from driver 3?
 
 **As of driver 4.10, this retry policy was made available again as a built-in alternative to the 
