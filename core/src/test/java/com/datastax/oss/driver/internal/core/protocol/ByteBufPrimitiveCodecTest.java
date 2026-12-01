@@ -243,6 +243,19 @@ public class ByteBufPrimitiveCodecTest {
   }
 
   @Test
+  public void should_reject_large_bytes_length_before_allocating() {
+    ByteBuf source = ByteBufs.wrap(0x7f, 0xff, 0xff, 0xff, 0xca, 0xfe);
+    try {
+      assertThatThrownBy(() -> codec.readBytes(source))
+          .isInstanceOf(IndexOutOfBoundsException.class);
+      assertThat(source.readerIndex()).isEqualTo(4);
+      assertThat(source.readableBytes()).isEqualTo(2);
+    } finally {
+      source.release();
+    }
+  }
+
+  @Test
   public void should_read_null_bytes() {
     ByteBuf source = ByteBufs.wrap(0xFF, 0xFF, 0xFF, 0xFF); // -1 (as an int)
     assertThat(codec.readBytes(source)).isNull();
