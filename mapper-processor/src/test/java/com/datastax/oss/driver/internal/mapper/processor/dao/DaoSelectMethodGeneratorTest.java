@@ -17,17 +17,27 @@
  */
 package com.datastax.oss.driver.internal.mapper.processor.dao;
 
+import static com.google.testing.compile.CompilationSubject.assertThat;
 import static org.mockito.Mockito.mock;
 
+import com.datastax.oss.driver.api.mapper.annotations.Dao;
+import com.datastax.oss.driver.api.mapper.annotations.Query;
 import com.datastax.oss.driver.api.mapper.annotations.Select;
 import com.datastax.oss.driver.internal.mapper.processor.ProcessorContext;
+import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
+import com.google.testing.compile.Compilation;
 import com.squareup.javapoet.AnnotationSpec;
+import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
 import com.squareup.javapoet.ParameterizedTypeName;
+import com.squareup.javapoet.TypeName;
+import com.squareup.javapoet.TypeSpec;
 import com.tngtech.java.junit.dataprovider.DataProvider;
 import com.tngtech.java.junit.dataprovider.DataProviderRunner;
 import com.tngtech.java.junit.dataprovider.UseDataProvider;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import javax.lang.model.element.Modifier;
@@ -93,6 +103,94 @@ public class DaoSelectMethodGeneratorTest extends DaoMethodGeneratorTest {
             .build(),
       },
     };
+  }
+
+  @Test
+  @UseDataProvider("customResultsOptions")
+  public void should_fail_if_custom_result_does_not_identify_entity(List<String> options) {
+    for (TypeName returnType :
+        ImmutableList.of(
+            ClassName.get(String.class), ParameterizedTypeName.get(List.class, String.class))) {
+      Compilation compilation =
+          compileWithMapperProcessor(
+              "test",
+              options,
+              daoWithMethod(
+                  MethodSpec.methodBuilder("select")
+                      .addAnnotation(Select.class)
+                      .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+                      .returns(returnType)
+                      .build()));
+      assertThat(compilation).failed();
+      assertThat(compilation).hadErrorCount(1);
+      assertThat(compilation)
+          .hadErrorContaining(
+              "Invalid return type: Select methods must return an entity or a type that contains an entity")
+          .inFile(compilation.sourceFiles().get(0));
+    }
+  }
+
+  @Test
+  @UseDataProvider("customResultsOptions")
+  public void should_accept_custom_result_containing_entity(List<String> options) {
+    Compilation compilation =
+        compileWithMapperProcessor(
+            "test",
+            options,
+            ENTITY_SPEC,
+            daoWithMethod(
+                MethodSpec.methodBuilder("select")
+                    .addAnnotation(Select.class)
+                    .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+                    .returns(
+                        ParameterizedTypeName.get(ClassName.get(List.class), ENTITY_CLASS_NAME))
+                    .build()));
+    assertThat(compilation).succeededWithoutWarnings();
+  }
+
+  @Test
+  public void should_accept_entity_result() {
+    should_succeed_without_warnings(
+        MethodSpec.methodBuilder("select")
+            .addAnnotation(Select.class)
+            .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+            .returns(ENTITY_CLASS_NAME)
+            .build());
+  }
+
+  @Test
+  @UseDataProvider("customResultsOptions")
+  public void should_accept_custom_query_result_without_entity(List<String> options) {
+    Compilation compilation =
+        compileWithMapperProcessor(
+            "test",
+            options,
+            daoWithMethod(
+                MethodSpec.methodBuilder("query")
+                    .addAnnotation(
+                        AnnotationSpec.builder(Query.class)
+                            .addMember("value", "$S", "SELECT count(*) FROM products")
+                            .build())
+                    .addModifiers(Modifier.PUBLIC, Modifier.ABSTRACT)
+                    .returns(String.class)
+                    .build()));
+    assertThat(compilation).succeededWithoutWarnings();
+  }
+
+  @DataProvider
+  public static Object[][] customResultsOptions() {
+    return new Object[][] {
+      {ImmutableList.of("-Acom.datastax.oss.driver.mapper.customResults.enabled=true")},
+      {Collections.<String>emptyList()}
+    };
+  }
+
+  private TypeSpec daoWithMethod(MethodSpec method) {
+    return TypeSpec.interfaceBuilder("ProductDao")
+        .addModifiers(Modifier.PUBLIC)
+        .addAnnotation(Dao.class)
+        .addMethod(method)
+        .build();
   }
 
   @Test
