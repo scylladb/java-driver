@@ -228,6 +228,12 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   }
 
   @VisibleForTesting
+  int getInFlightRefreshDependentCount() {
+    RefreshFuture current = inFlightRefresh.get();
+    return current == null ? 0 : current.getNumberOfDependents();
+  }
+
+  @VisibleForTesting
   void setResolvedRoutes(Map<UUID, ClientRouteRecord> routes) {
     resolvedRoutesCache.set(Collections.unmodifiableMap(new HashMap<>(routes)));
   }
@@ -258,7 +264,8 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     if (closed) {
       return CompletableFuture.completedFuture(null);
     }
-    return queryClientRoutesAndCache(null, null);
+    // Keep caller cancellation or completion separate from the shared query ownership token.
+    return queryClientRoutesAndCache(null, null).thenApply(ignored -> null);
   }
 
   private CompletionStage<Void> queryClientRoutesAndCache(

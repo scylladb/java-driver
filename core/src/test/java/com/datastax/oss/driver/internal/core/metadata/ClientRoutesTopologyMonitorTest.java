@@ -769,20 +769,65 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   @Test
-  public void should_register_one_rescue_callback_for_a_burst_of_refreshes() {
+  public void should_keep_refresh_ownership_when_caller_cancels() throws Exception {
+    assertCallerCannotCompleteRefresh(caller -> assertThat(caller.cancel(false)).isTrue());
+  }
+
+  @Test
+  public void should_keep_refresh_ownership_when_caller_completes() throws Exception {
+    assertCallerCannotCompleteRefresh(caller -> assertThat(caller.complete(null)).isTrue());
+  }
+
+  @Test
+  public void should_keep_refresh_ownership_when_caller_completes_exceptionally() throws Exception {
+    assertCallerCannotCompleteRefresh(
+        caller ->
+            assertThat(caller.completeExceptionally(new IllegalStateException("caller failure")))
+                .isTrue());
+  }
+
+  private void assertCallerCannotCompleteRefresh(Consumer<CompletableFuture<Void>> completeCaller)
+      throws Exception {
     CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
     AdminResult empty = AdminResultTestHelper.mockResult();
     TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
     try {
       int initialQueries = h.capturedQueries.size();
-      CompletableFuture<Void> inFlight = h.refresh().toCompletableFuture();
+      CompletableFuture<Void> caller = h.refresh().toCompletableFuture();
+      completeCaller.accept(caller);
+      CompletionStage<Void> queued = h.refresh();
+      assertThat(queued.toCompletableFuture().isDone()).isFalse();
+      assertThat(h.capturedQueries).hasSize(initialQueries + 1);
+      assertThat(h.activeQueries.get()).isEqualTo(1);
+      delayed.complete(empty);
+      queued.toCompletableFuture().get(5, TimeUnit.SECONDS);
+      assertThat(h.capturedQueries).hasSize(initialQueries + 2);
+      assertThat(h.activeQueries.get()).isZero();
+      assertThat(h.maxActiveQueries.get()).isEqualTo(1);
+    } finally {
+      h.close();
+    }
+  }
+
+  @Test
+  public void should_register_one_rescue_callback_for_a_burst_of_events() {
+    CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
+    AdminResult empty = AdminResultTestHelper.mockResult();
+    TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
+    try {
+      int initialQueries = h.capturedQueries.size();
       h.refresh();
-      int callbacks = inFlight.getNumberOfDependents();
-      assertThat(callbacks).isEqualTo(1);
+      int callerCallbacks = h.getInFlightRefreshDependentCount();
+      ClientRoutesUpdateEvent event = Mockito.mock(ClientRoutesUpdateEvent.class);
+      when(event.getConnectionIds()).thenReturn(Collections.emptyList());
+      when(event.getHostIds()).thenReturn(Collections.emptyList());
+      eventBus.fire(event);
+      int callbacks = h.getInFlightRefreshDependentCount();
+      assertThat(callbacks).isEqualTo(callerCallbacks + 1);
       for (int i = 0; i < 1000; i++) {
-        h.refresh();
+        eventBus.fire(event);
       }
-      assertThat(inFlight.getNumberOfDependents()).isEqualTo(callbacks);
+      assertThat(h.getInFlightRefreshDependentCount()).isEqualTo(callbacks);
       assertThat(h.capturedQueries).hasSize(initialQueries + 1);
       delayed.complete(empty);
       assertThat(h.capturedQueries).hasSize(initialQueries + 2);
