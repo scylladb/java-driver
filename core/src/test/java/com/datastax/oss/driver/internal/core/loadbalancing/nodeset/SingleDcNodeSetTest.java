@@ -65,6 +65,21 @@ public class SingleDcNodeSetTest {
     assertThat(set.dcs()).contains("dc1");
   }
 
+  @Test
+  public void should_not_remove_nodes_that_were_never_added() {
+    SingleDcNodeSet set = new SingleDcNodeSet("dc1");
+    Node local = mockNode("dc1");
+    Node remote = mockNode("dc2");
+    Node unknown = mockNode(null);
+    assertThat(set.remove(local)).isFalse();
+    assertThat(set.add(local)).isTrue();
+    assertThat(set.add(remote)).isFalse();
+    assertThat(set.add(unknown)).isFalse();
+    assertThat(set.remove(remote)).isFalse();
+    assertThat(set.remove(unknown)).isFalse();
+    assertThat(set.dc("dc1")).containsExactly(local);
+  }
+
   private Node mockNode(String dc) {
     Node node = mock(Node.class);
     when(node.getDatacenter()).thenReturn(dc);

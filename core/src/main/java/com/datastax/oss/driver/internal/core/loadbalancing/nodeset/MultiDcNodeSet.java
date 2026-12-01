@@ -57,12 +57,14 @@ public class MultiDcNodeSet implements NodeSet {
 
   @Override
   public boolean remove(@NonNull Node node) {
-    boolean removed = false;
-    // The node's datacenter can change after it was added.
-    for (Set<Node> current : nodes.values()) {
-      removed |= current.remove(node);
-    }
-    return removed;
+    AtomicBoolean removed = new AtomicBoolean();
+    nodes.forEach(
+        (key, current) -> {
+          if (current.remove(node)) {
+            removed.set(true);
+          }
+        });
+    return removed.get();
   }
 
   @Override
