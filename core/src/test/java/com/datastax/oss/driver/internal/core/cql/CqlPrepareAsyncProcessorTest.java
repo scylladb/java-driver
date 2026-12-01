@@ -27,6 +27,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.datastax.oss.driver.api.core.DriverTimeoutException;
 import com.datastax.oss.driver.api.core.cql.PrepareRequest;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.metadata.Node;
@@ -35,7 +36,9 @@ import com.datastax.oss.driver.api.core.type.DataTypes;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import com.datastax.oss.driver.internal.core.type.UserDefinedTypeBuilder;
 import com.datastax.oss.driver.shaded.guava.common.cache.Cache;
+import io.netty.util.Timeout;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
@@ -160,6 +163,63 @@ public class CqlPrepareAsyncProcessorTest {
       verify(throttler, times(1)).signalError(handler.get(), failure);
       handler.get().onThrottleReady(true);
       verify(throttler, times(1)).signalError(handler.get(), failure);
+    }
+  }
+
+  @Test
+  public void should_fail_cached_waiters_when_deferred_cleanup_fails_after_registration() {
+    for (boolean admitBeforeReturn : new boolean[] {false, true}) {
+      for (boolean cancel : new boolean[] {false, true}) {
+        try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+          PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+          RequestThrottler throttler = mock(RequestThrottler.class);
+          when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+          RuntimeException cleanupFailure = new RuntimeException("cleanup failed");
+          AtomicReference<CompletionStage<PreparedStatement>> concurrent = new AtomicReference<>();
+          AtomicReference<CqlPrepareHandler> handler = new AtomicReference<>();
+          doAnswer(
+                  invocation -> {
+                    CqlPrepareHandler queued = invocation.getArgument(0);
+                    handler.set(queued);
+                    concurrent.set(
+                        processor.process(
+                            request, harness.getSession(), harness.getContext(), "test"));
+                    if (cancel) {
+                      queued.handle().cancel(false);
+                    } else {
+                      Timeout timeout = harness.nextScheduledTimeout();
+                      timeout.task().run(timeout);
+                    }
+                    if (admitBeforeReturn) {
+                      queued.onThrottleReady(false);
+                    }
+                    return null;
+                  })
+              .when(throttler)
+              .register(any());
+          doThrow(cleanupFailure).when(throttler).signalTimeout(any());
+          doThrow(cleanupFailure).when(throttler).signalCancel(any());
+
+          CompletionStage<PreparedStatement> result =
+              processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+          Class<? extends Throwable> expected =
+              cancel ? CancellationException.class : DriverTimeoutException.class;
+          if (cancel) {
+            assertThatStage(result).isCancelled();
+          } else {
+            assertThatStage(result).isFailed(error -> assertThat(error).isInstanceOf(expected));
+          }
+          assertThatStage(concurrent.get())
+              .isFailed(error -> assertThat(error).isInstanceOf(expected));
+          assertThat(cache.getIfPresent(request)).isNull();
+          verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler.get());
+          verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler.get());
+          handler.get().onThrottleReady(true);
+          verify(throttler, times(cancel ? 0 : 1)).signalTimeout(handler.get());
+          verify(throttler, times(cancel ? 1 : 0)).signalCancel(handler.get());
+        }
+      }
     }
   }
 

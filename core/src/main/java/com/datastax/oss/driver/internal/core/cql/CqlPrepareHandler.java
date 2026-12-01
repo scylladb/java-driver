@@ -149,29 +149,32 @@ public class CqlPrepareHandler implements Throttled {
     this.prepareOnAllNodes = executionProfile.getBoolean(DefaultDriverOption.PREPARE_ON_ALL_NODES);
 
     try {
-      this.throttler.register(this);
-      registrationComplete.set(true);
-    } catch (Throwable t) {
-      if (!admitted) {
-        // A failed registration owns neither a permit nor a queue entry.
-        throttlerReleased.set(true);
-      }
       try {
-        setFinalError(t);
-      } catch (Throwable cleanupFailure) {
-        if (cleanupFailure instanceof java.lang.Error) {
-          throw (java.lang.Error) cleanupFailure;
+        this.throttler.register(this);
+        registrationComplete.set(true);
+      } catch (Throwable t) {
+        if (!admitted) {
+          // A failed registration owns neither a permit nor a queue entry.
+          throttlerReleased.set(true);
         }
-        // Return the failed handler so the processor can notify cached waiters and evict it.
-        Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, cleanupFailure);
+        if (result.isDone()) {
+          Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, t);
+        }
+        setFinalError(t);
+        if (t instanceof java.lang.Error) {
+          throw (java.lang.Error) t;
+        }
       }
-      if (t instanceof java.lang.Error) {
-        throw (java.lang.Error) t;
+      if (result.isDone()) {
+        cancelTimeout();
+        releaseThrottlerForCompletedResult();
       }
-    }
-    if (result.isDone()) {
-      cancelTimeout();
-      releaseThrottlerForCompletedResult();
+    } catch (Throwable cleanupFailure) {
+      if (cleanupFailure instanceof java.lang.Error) {
+        throw (java.lang.Error) cleanupFailure;
+      }
+      // Return the failed handler so the processor can notify cached waiters and evict it.
+      Loggers.warnWithException(LOG, "[{}] Uncaught exception", logPrefix, cleanupFailure);
     }
   }
 
