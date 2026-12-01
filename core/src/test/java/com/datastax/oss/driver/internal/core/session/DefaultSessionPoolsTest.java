@@ -75,6 +75,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
@@ -107,6 +108,7 @@ public class DefaultSessionPoolsTest {
   @Mock private SchemaChangeListener schemaChangeListener;
   @Mock private RequestTracker requestTracker;
 
+  private DefaultEventLoopGroup adminEventLoopGroup;
   private DefaultNode node1;
   private DefaultNode node2;
   private DefaultNode node3;
@@ -116,7 +118,7 @@ public class DefaultSessionPoolsTest {
   public void setup() {
     MockitoAnnotations.initMocks(this);
 
-    DefaultEventLoopGroup adminEventLoopGroup = new DefaultEventLoopGroup(1);
+    adminEventLoopGroup = new DefaultEventLoopGroup(1);
     when(nettyOptions.adminEventExecutorGroup()).thenReturn(adminEventLoopGroup);
     when(context.getNettyOptions()).thenReturn(nettyOptions);
 
@@ -193,6 +195,15 @@ public class DefaultSessionPoolsTest {
     DefaultPromise<Void> nettyCloseFuture = new DefaultPromise<>(GlobalEventExecutor.INSTANCE);
     nettyCloseFuture.setSuccess(null);
     when(nettyOptions.onClose()).thenAnswer(invocation -> nettyCloseFuture);
+  }
+
+  @After
+  public void teardown() {
+    assertThat(
+            adminEventLoopGroup
+                .shutdownGracefully(0, 0, TimeUnit.MILLISECONDS)
+                .awaitUninterruptibly(5, TimeUnit.SECONDS))
+        .isTrue();
   }
 
   @Test
