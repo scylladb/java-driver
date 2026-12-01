@@ -20,10 +20,10 @@ package com.datastax.oss.driver.api.querybuilder.update;
 import static com.datastax.oss.driver.api.querybuilder.Assertions.assertThat;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.bindMarker;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.literal;
-import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.raw;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.update;
 
 import com.datastax.oss.driver.api.querybuilder.Literal;
+import com.datastax.oss.driver.api.querybuilder.QueryBuilder;
 import com.datastax.oss.driver.api.querybuilder.term.Term;
 import com.datastax.oss.driver.internal.querybuilder.update.CollectionElementAssignment;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
@@ -219,18 +219,19 @@ public class UpdateFluentAssignmentTest {
   @Test
   public void should_ignore_map_removal_value_for_idempotence() {
     org.assertj.core.api.Assertions.assertThat(
-            Assignment.removeMapEntry("m", literal("entry"), raw("now()")).isIdempotent())
+            Assignment.removeMapEntry("m", literal("entry"), QueryBuilder.raw("now()"))
+                .isIdempotent())
         .isTrue();
     assertThat(
             update("foo")
-                .removeMapEntry("m", literal("entry"), raw("now()"))
+                .removeMapEntry("m", literal("entry"), QueryBuilder.raw("now()"))
                 .whereColumn("k")
                 .isEqualTo(bindMarker()))
         .hasCql("UPDATE foo SET m=m-{'entry'} WHERE k=?")
         .isIdempotent();
     assertThat(
             update("foo")
-                .removeMapEntry("m", raw("now()"), literal("ignored"))
+                .removeMapEntry("m", QueryBuilder.raw("now()"), literal("ignored"))
                 .whereColumn("k")
                 .isEqualTo(bindMarker()))
         .hasCql("UPDATE foo SET m=m-{now()} WHERE k=?")
