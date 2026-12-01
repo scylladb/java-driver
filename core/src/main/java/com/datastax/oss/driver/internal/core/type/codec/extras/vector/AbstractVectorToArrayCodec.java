@@ -88,9 +88,9 @@ public abstract class AbstractVectorToArrayCodec<ArrayT> implements TypeCodec<Ar
     ByteBuffer input = bytes.duplicate();
     int length = this.cqlType.getDimensions();
     int elementSize = sizeOfComponentType();
-    if (elementSize > 0 && input.remaining() < (long) length * elementSize) {
+    if (elementSize > 0 && input.remaining() != (long) length * elementSize) {
       throw new IllegalArgumentException(
-          "Not enough bytes to decode "
+          "Invalid byte count to decode "
               + length
               + " vector elements: expected "
               + ((long) length * elementSize)
