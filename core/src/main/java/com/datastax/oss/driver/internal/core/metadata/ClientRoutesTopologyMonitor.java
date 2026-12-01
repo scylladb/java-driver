@@ -119,6 +119,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   private final AtomicReference<RefreshFuture> inFlightRefresh = new AtomicReference<>();
   private final AtomicReference<RefreshRequest> queuedRefresh = new AtomicReference<>();
 
+  @ThreadSafe
   private static class RefreshFuture extends CompletableFuture<Void> {
     final AtomicBoolean rescueRegistered = new AtomicBoolean();
   }

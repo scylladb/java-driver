@@ -697,8 +697,8 @@ public class ClientRoutesTopologyMonitorTest {
       eventBus.fire(event);
 
       // Pause inside coalescing, after the caller captured the in-flight sentinel but before its
-      // queue update can succeed. The real drainer takes the old request and completes both
-      // queries.
+      // queue update can succeed. Unless closed, the real drainer takes the old request and
+      // completes both queries.
       pause.set(true);
       CompletableFuture<Void> caller = CompletableFuture.runAsync(() -> h.refresh());
       try {
@@ -718,7 +718,8 @@ public class ClientRoutesTopologyMonitorTest {
         caller.get(5, TimeUnit.SECONDS);
       }
       // Resuming the failed atomic update enqueues after the old sentinel already completed. No
-      // unrelated refresh is fired to rescue it; the handoff starts a query that stays pending.
+      // unrelated refresh is fired to rescue it; unless closed, the handoff starts a query that
+      // stays pending.
       assertThat(h.capturedQueries).hasSize(initialQueries + (close ? 1 : 3));
       if (!close) {
         assertThat(h.activeQueries.get()).isEqualTo(1);
