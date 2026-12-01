@@ -22,6 +22,7 @@ import static com.google.testing.compile.CompilationSubject.assertThat;
 import com.datastax.oss.driver.api.mapper.annotations.Mapper;
 import com.datastax.oss.driver.internal.mapper.processor.MapperProcessorTest;
 import com.google.testing.compile.Compilation;
+import com.squareup.javapoet.AnnotationSpec;
 import com.squareup.javapoet.ClassName;
 import com.squareup.javapoet.TypeSpec;
 import javax.lang.model.element.Modifier;
@@ -52,6 +53,80 @@ public class MapperAnnotationTest extends MapperProcessorTest {
         .contains("class Foo_BarImpl__MapperGenerated implements Foo.Bar");
     assertThat(compilation)
         .generatedFile(StandardLocation.SOURCE_OUTPUT, "test", "Foo_BarBuilder.java");
+  }
+
+  @Test
+  public void should_generate_custom_builder_in_unnamed_package() {
+    Compilation compilation = compileMapper("", "CustomBuilder");
+
+    assertThat(compilation).succeededWithoutWarnings();
+    assertThat(compilation).generatedFile(StandardLocation.SOURCE_OUTPUT, "", "CustomBuilder.java");
+  }
+
+  @Test
+  public void should_generate_qualified_custom_builder() {
+    Compilation compilation = compileMapper("test", "custom.CustomBuilder");
+
+    assertThat(compilation).succeededWithoutWarnings();
+    assertThat(compilation)
+        .generatedFile(StandardLocation.SOURCE_OUTPUT, "custom", "CustomBuilder.java");
+  }
+
+  @Test
+  public void should_reject_unnamed_builder_for_mapper_in_named_package() {
+    Compilation compilation = compileMapper("test", "CustomBuilder");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Mapper and builder must both use named packages or both use the unnamed package");
+    assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  public void should_reject_leading_dot_builder_for_mapper_in_named_package() {
+    Compilation compilation = compileMapper("test", ".CustomBuilder");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Mapper and builder must both use named packages or both use the unnamed package");
+    assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  public void should_reject_named_builder_for_mapper_in_unnamed_package() {
+    Compilation compilation = compileMapper("", "custom.CustomBuilder");
+
+    assertThat(compilation)
+        .hadErrorContaining(
+            "Mapper and builder must both use named packages or both use the unnamed package");
+    assertThat(compilation).hadErrorCount(1);
+  }
+
+  @Test
+  public void should_generate_default_builder_in_unnamed_package() {
+    Compilation compilation =
+        compileWithMapperProcessor(
+            "",
+            TypeSpec.interfaceBuilder("TestMapper")
+                .addModifiers(Modifier.PUBLIC)
+                .addAnnotation(Mapper.class)
+                .build());
+
+    assertThat(compilation).succeededWithoutWarnings();
+    assertThat(compilation)
+        .generatedFile(StandardLocation.SOURCE_OUTPUT, "", "TestMapperBuilder.java");
+  }
+
+  private Compilation compileMapper(String packageName, String builderName) {
+    return compileWithMapperProcessor(
+        packageName,
+        TypeSpec.interfaceBuilder("TestMapper")
+            .addModifiers(Modifier.PUBLIC)
+            .addAnnotation(
+                AnnotationSpec.builder(Mapper.class)
+                    .addMember("builderName", "$S", builderName)
+                    .build())
+            .build());
   }
 
   @Test

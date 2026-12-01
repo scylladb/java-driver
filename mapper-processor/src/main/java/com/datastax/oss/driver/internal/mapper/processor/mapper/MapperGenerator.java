@@ -20,7 +20,9 @@ package com.datastax.oss.driver.internal.mapper.processor.mapper;
 import com.datastax.oss.driver.api.mapper.annotations.Mapper;
 import com.datastax.oss.driver.internal.mapper.processor.CodeGenerator;
 import com.datastax.oss.driver.internal.mapper.processor.CodeGeneratorFactory;
+import com.datastax.oss.driver.internal.mapper.processor.GeneratedNames;
 import com.datastax.oss.driver.internal.mapper.processor.ProcessorContext;
+import com.squareup.javapoet.ClassName;
 import javax.lang.model.element.TypeElement;
 
 /** Entry point to generate all the types related to a {@link Mapper}-annotated interface. */
@@ -36,6 +38,16 @@ public class MapperGenerator implements CodeGenerator {
 
   @Override
   public void generate() {
+    ClassName builderName = GeneratedNames.mapperBuilder(interfaceElement);
+    if (builderName.packageName().isEmpty()
+        != ClassName.get(interfaceElement).packageName().isEmpty()) {
+      context
+          .getMessager()
+          .error(
+              interfaceElement,
+              "Mapper and builder must both use named packages or both use the unnamed package");
+      return;
+    }
     CodeGeneratorFactory factory = context.getCodeGeneratorFactory();
     factory.newMapperBuilder(interfaceElement).generate();
     factory.newMapperImplementation(interfaceElement).generate();
