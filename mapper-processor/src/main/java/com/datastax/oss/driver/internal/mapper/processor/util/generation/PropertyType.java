@@ -51,6 +51,9 @@ public abstract class PropertyType {
       DeclaredType declaredType = (DeclaredType) typeMirror;
       if (declaredType.asElement().getAnnotation(Entity.class) != null) {
         return new SingleEntity(declaredType);
+      } else if (declaredType.getTypeArguments().isEmpty()) {
+        // Raw collections use class-based accessors, with element codecs inferred from CQL types.
+        return new Simple(typeMirror);
       } else if (context.getClassUtils().isList(declaredType)) {
         PropertyType elementType = parse(declaredType.getTypeArguments().get(0), context);
         return (elementType instanceof Simple)
