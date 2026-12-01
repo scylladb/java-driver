@@ -24,6 +24,7 @@ import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.api.core.context.DriverContext;
 import com.datastax.oss.driver.api.core.metadata.Node;
+import com.datastax.oss.driver.api.core.metadata.NodeState;
 import com.datastax.oss.driver.api.core.session.Request;
 import com.datastax.oss.driver.api.core.session.Session;
 import com.datastax.oss.driver.api.core.tracker.RequestTracker;
@@ -44,6 +45,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Queue;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -102,6 +104,7 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
 
   protected final ConcurrentMap<Node, NodeResponseRateSample> responseTimes;
   protected final Map<Node, Long> upTimes = new ConcurrentHashMap<>();
+  private final Set<Node> downNodes = ConcurrentHashMap.newKeySet();
   private final boolean avoidSlowReplicas;
 
   public DefaultLoadBalancingPolicy(@NonNull DriverContext context, @NonNull String profileName) {
@@ -109,6 +112,39 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
     this.avoidSlowReplicas =
         profile.getBoolean(DefaultDriverOption.LOAD_BALANCING_POLICY_SLOW_AVOIDANCE, true);
     this.responseTimes = new MapMaker().weakKeys().makeMap();
+  }
+
+  @Override
+  public void init(@NonNull Map<UUID, Node> nodes, @NonNull DistanceReporter distanceReporter) {
+    for (Node node : nodes.values()) {
+      if (node.getState() == NodeState.DOWN) {
+        downNodes.add(node);
+      }
+    }
+    super.init(nodes, distanceReporter);
+  }
+
+  @Override
+  public void onUp(@NonNull Node node) {
+    // Initial UNKNOWN-to-UP callbacks are not recoveries.
+    if (downNodes.remove(node)) {
+      upTimes.put(node, nanoTime());
+    }
+    super.onUp(node);
+  }
+
+  @Override
+  public void onDown(@NonNull Node node) {
+    downNodes.add(node);
+    upTimes.remove(node);
+    super.onDown(node);
+  }
+
+  @Override
+  public void onRemove(@NonNull Node node) {
+    downNodes.remove(node);
+    upTimes.remove(node);
+    super.onRemove(node);
   }
 
   @NonNull
@@ -222,7 +258,7 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
       Long upTimeNanos = upTimes.get(node);
       if (upTimeNanos != null
           && now - upTimeNanos - NEWLY_UP_INTERVAL_NANOS < 0
-          && upTimeNanos - mostRecentUpTimeNanos > 0) {
+          && (newestUpReplica == null || upTimeNanos - mostRecentUpTimeNanos > 0)) {
         newestUpReplica = node;
         mostRecentUpTimeNanos = upTimeNanos;
       }
