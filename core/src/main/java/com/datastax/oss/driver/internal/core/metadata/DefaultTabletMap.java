@@ -71,7 +71,7 @@ public class DefaultTabletMap implements TabletMap {
           "There is no tablets for {}.{} in current mapping. Returning null.", keyspace, table);
       return null;
     }
-    Tablet result = mapping.get(key).ceiling(DefaultTablet.malformedTablet(token));
+    Tablet result = set.ceiling(DefaultTablet.malformedTablet(token));
     if (result == null || result.getFirstToken() >= token) {
       LOG.trace(
           "Could not find tablet for {}.{} that owns token {}. Returning null.",
