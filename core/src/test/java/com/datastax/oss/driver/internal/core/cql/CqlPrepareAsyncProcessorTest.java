@@ -17,10 +17,16 @@
  */
 package com.datastax.oss.driver.internal.core.cql;
 
+import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.cql.PrepareRequest;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
+import com.datastax.oss.driver.api.core.session.throttling.RequestThrottler;
 import com.datastax.oss.driver.api.core.type.DataTypes;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import com.datastax.oss.driver.internal.core.type.UserDefinedTypeBuilder;
@@ -28,6 +34,7 @@ import com.datastax.oss.driver.shaded.guava.common.cache.Cache;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
@@ -87,6 +94,32 @@ public class CqlPrepareAsyncProcessorTest {
     // Cancelling the returned copy should NOT affect the cached future
     returned.toCompletableFuture().cancel(false);
     assertThat(inFlight.isCancelled()).isFalse();
+  }
+
+  @Test
+  public void should_fail_cached_waiters_and_evict_after_registration_failure() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      RuntimeException failure = new RuntimeException("registration failed");
+      AtomicReference<CompletionStage<PreparedStatement>> concurrent = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                concurrent.set(
+                    processor.process(request, harness.getSession(), harness.getContext(), "test"));
+                throw failure;
+              })
+          .when(throttler)
+          .register(any());
+
+      CompletionStage<PreparedStatement> result =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThatStage(result).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThatStage(concurrent.get()).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThat(cache.getIfPresent(request)).isNull();
+    }
   }
 
   @Test

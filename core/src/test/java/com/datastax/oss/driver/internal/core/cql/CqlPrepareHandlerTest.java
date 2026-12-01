@@ -259,13 +259,91 @@ public class CqlPrepareHandlerTest {
             .when(throttler)
             .register(any());
 
-        assertThatThrownBy(
-                () ->
-                    new CqlPrepareHandler(
-                        PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test"))
-            .isSameAs(failure);
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+        assertThat(handler).isSameAs(request.get());
+        assertThatStage(handler.handle())
+            .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
         verify(throttler, times(admitted ? 1 : 0)).signalTimeout(request.get());
       }
+    }
+  }
+
+  @Test
+  public void should_complete_result_when_registration_fails() {
+    for (boolean admitted : new boolean[] {false, true}) {
+      RequestHandlerTestHarness.Builder builder = RequestHandlerTestHarness.builder();
+      builder.customBehavior(node1);
+      try (RequestHandlerTestHarness harness = builder.build()) {
+        RequestThrottler throttler = mock(RequestThrottler.class);
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        RuntimeException failure = new RuntimeException("registration failed");
+        doAnswer(
+                invocation -> {
+                  CqlPrepareHandler handler = invocation.getArgument(0);
+                  if (admitted) {
+                    handler.onThrottleReady(false);
+                  }
+                  throw failure;
+                })
+            .when(throttler)
+            .register(any());
+
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+
+        assertThatStage(handler.handle()).isFailed(error -> assertThat(error).isSameAs(failure));
+        verify(throttler, times(admitted ? 1 : 0)).signalError(handler, failure);
+        verify(throttler, never()).signalTimeout(any());
+        verify(throttler, never()).signalCancel(any());
+      }
+    }
+  }
+
+  @Test
+  public void should_propagate_fatal_timeout_cleanup_failure_after_registration() throws Exception {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      CqlPrepareHandler handler =
+          new CqlPrepareHandler(
+              PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+      AssertionError failure = new AssertionError("next request failed");
+      doThrow(failure).when(throttler).signalTimeout(handler);
+      Timeout timeout = harness.nextScheduledTimeout();
+
+      assertThatThrownBy(() -> timeout.task().run(timeout)).isSameAs(failure);
+      assertThatStage(handler.handle())
+          .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+      verify(throttler).signalTimeout(handler);
+    }
+  }
+
+  @Test
+  public void should_propagate_fatal_registration_failure() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+      AssertionError failure = new AssertionError("registration failed");
+      AtomicReference<CqlPrepareHandler> request = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                request.set(invocation.getArgument(0));
+                throw failure;
+              })
+          .when(throttler)
+          .register(any());
+
+      assertThatThrownBy(
+              () ->
+                  new CqlPrepareHandler(
+                      PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test"))
+          .isSameAs(failure);
+      assertThatStage(request.get().handle())
+          .isFailed(error -> assertThat(error).isSameAs(failure));
+      verify(throttler, never()).signalError(any(), any());
     }
   }
 
