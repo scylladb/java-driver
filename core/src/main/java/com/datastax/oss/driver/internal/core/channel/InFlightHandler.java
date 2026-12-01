@@ -306,6 +306,15 @@ public class InFlightHandler extends ChannelDuplexHandler {
       if (streamId >= 0) {
         // We know which request matches the failing response, fail that one only
         ResponseCallback responseCallback = inFlight.get(streamId);
+        if (responseCallback == null && !orphaned.containsKey(streamId)) {
+          Loggers.warnWithException(
+              LOG,
+              "[{}] Got decoding error on unknown stream id {}, skipping",
+              logPrefix,
+              streamId,
+              exception.getCause());
+          return;
+        }
         if (responseCallback != null) {
           fail(responseCallback, exception.getCause());
         }

@@ -289,6 +289,91 @@ public class InFlightHandlerTest extends ChannelHandlerTestBase {
   }
 
   @Test
+  public void should_ignore_decoding_errors_on_unborrowed_stream_ids() throws Exception {
+    InFlightHandler handler = addToPipeline(new StreamIdGenerator(2));
+    MockResponseCallback callback = new MockResponseCallback();
+    assertThat(handler.preAcquireId()).isTrue();
+    channel.writeAndFlush(
+        new DriverChannel.RequestMessage(QUERY, false, Frame.NO_PAYLOAD, callback, handler));
+    Frame request = readOutboundFrame();
+
+    for (int streamId : new int[] {1, 2, Short.MAX_VALUE}) {
+      handler.exceptionCaught(
+          channel.pipeline().context(handler),
+          new FrameDecodingException(streamId, new IllegalArgumentException("test")));
+      assertThat(handler.getAvailableIds()).isEqualTo(1);
+      assertThat(callback.getFailure()).isNull();
+      assertThat(channel.isActive()).isTrue();
+    }
+
+    writeInboundFrame(request, Void.INSTANCE);
+    assertThat(callback.getLastResponse()).isNotNull();
+    assertThat(handler.getAvailableIds()).isEqualTo(2);
+    channel.finishAndReleaseAll();
+  }
+
+  @Test
+  public void should_release_orphaned_stream_once_when_decoding_fails() throws Exception {
+    InFlightHandler handler = addToPipeline(new StreamIdGenerator(1));
+    MockResponseCallback callback = new MockResponseCallback();
+    assertThat(handler.preAcquireId()).isTrue();
+    channel.writeAndFlush(
+        new DriverChannel.RequestMessage(QUERY, false, Frame.NO_PAYLOAD, callback, handler));
+    Frame request = readOutboundFrame();
+    channel.writeAndFlush(callback);
+    assertThat(handler.getOrphanIds()).isEqualTo(1);
+    FrameDecodingException error =
+        new FrameDecodingException(request.streamId, new IllegalArgumentException("test"));
+
+    handler.exceptionCaught(channel.pipeline().context(handler), error);
+
+    assertThat(handler.getOrphanIds()).isZero();
+    assertThat(handler.getAvailableIds()).isEqualTo(1);
+    assertThat(callback.getFailure()).isNull();
+    handler.exceptionCaught(channel.pipeline().context(handler), error);
+    assertThat(handler.getAvailableIds()).isEqualTo(1);
+    assertThat(channel.isActive()).isTrue();
+    channel.finishAndReleaseAll();
+  }
+
+  @Test
+  public void should_release_decoding_stream_after_failure_callback_closes_channel()
+      throws Exception {
+    InFlightHandler handler = addToPipeline(new StreamIdGenerator(2));
+    MockResponseCallback failed =
+        new MockResponseCallback() {
+          @Override
+          public void onFailure(Throwable error) {
+            super.onFailure(error);
+            channel.close();
+          }
+        };
+    MockResponseCallback pending = new MockResponseCallback();
+    for (MockResponseCallback callback : new MockResponseCallback[] {failed, pending}) {
+      assertThat(handler.preAcquireId()).isTrue();
+      channel.writeAndFlush(
+          new DriverChannel.RequestMessage(QUERY, false, Frame.NO_PAYLOAD, callback, handler));
+      readOutboundFrame();
+    }
+    IllegalArgumentException cause = new IllegalArgumentException("test");
+
+    handler.exceptionCaught(
+        channel.pipeline().context(handler), new FrameDecodingException(failed.streamId, cause));
+
+    assertThat(failed.getFailure()).isSameAs(cause);
+    // Direct invocation makes close synchronous: the existing channelInactive path notifies the
+    // callback again while clearing the maps. This test preserves that behavior and checks that
+    // exceptionCaught still releases the borrowed id after the maps have been cleared.
+    assertThat(failed.getFailure()).isInstanceOf(ClosedConnectionException.class);
+    assertThat(failed.getFailure()).isNull();
+    assertThat(pending.getFailure()).isInstanceOf(ClosedConnectionException.class);
+    assertThat(pending.getFailure()).isNull();
+    assertThat(handler.getAvailableIds()).isEqualTo(1);
+    assertThat(channel.isOpen()).isFalse();
+    channel.finishAndReleaseAll();
+  }
+
+  @Test
   public void should_complete_callbacks_once_for_alternating_valid_and_malformed_frames() {
     addDecoder();
     addToPipeline();
