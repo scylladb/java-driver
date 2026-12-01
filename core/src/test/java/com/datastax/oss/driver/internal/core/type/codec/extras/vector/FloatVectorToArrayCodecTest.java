@@ -31,6 +31,7 @@ import com.datastax.oss.protocol.internal.util.Bytes;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -92,7 +93,65 @@ public class FloatVectorToArrayCodecTest extends CodecTestBase<float[]> {
     assertThatThrownBy(
             () -> codec.decode(Bytes.fromHexString("0x3f800000"), ProtocolVersion.DEFAULT))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Not enough bytes");
+        .hasMessageContaining("expected 8, got 4");
+  }
+
+  @Test
+  public void should_reject_buffer_with_an_extra_element() {
+    assertThatThrownBy(
+            () ->
+                codec.decode(Bytes.fromHexString(VECTOR_HEX + "41100000"), ProtocolVersion.DEFAULT))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("expected 8, got 12");
+  }
+
+  @Test
+  public void should_reject_buffer_with_a_trailing_byte_without_consuming_it() {
+    ByteBuffer bytes = Bytes.fromHexString(VECTOR_HEX + "00");
+
+    assertThatThrownBy(() -> codec.decode(bytes, ProtocolVersion.DEFAULT))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("expected 8, got 9");
+    assertThat(bytes.position()).isZero();
+    assertThat(bytes.remaining()).isEqualTo(9);
+  }
+
+  @Test
+  public void should_decode_only_the_remaining_buffer_in_protocol_byte_order() {
+    ByteBuffer bytes = Bytes.fromHexString("0x00" + VECTOR_HEX.substring(2) + "00");
+    bytes.position(1);
+    bytes.limit(9);
+    bytes.order(ByteOrder.LITTLE_ENDIAN);
+    bytes.mark();
+
+    assertThat(codec.decode(bytes, ProtocolVersion.DEFAULT)).isEqualTo(VECTOR);
+    assertThat(bytes.position()).isEqualTo(1);
+    assertThat(bytes.limit()).isEqualTo(9);
+    assertThat(bytes.order()).isEqualTo(ByteOrder.LITTLE_ENDIAN);
+    bytes.reset();
+    assertThat(bytes.position()).isEqualTo(1);
+  }
+
+  @Test
+  public void should_reject_truncated_element_without_consuming_buffer() {
+    ByteBuffer bytes = Bytes.fromHexString("0x003f800000402000");
+    bytes.position(1);
+
+    assertThatThrownBy(() -> codec.decode(bytes, ProtocolVersion.DEFAULT))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("expected 8, got 7");
+    assertThat(bytes.position()).isEqualTo(1);
+    assertThat(bytes.remaining()).isEqualTo(7);
+  }
+
+  @Test
+  public void should_compute_expected_byte_count_without_integer_overflow() {
+    assertThatThrownBy(
+            () ->
+                ExtraTypeCodecs.floatVectorToArray(1_073_741_826)
+                    .decode(Bytes.fromHexString(VECTOR_HEX), ProtocolVersion.DEFAULT))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("expected 4294967304, got 8");
   }
 
   @Test
