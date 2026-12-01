@@ -43,6 +43,8 @@ import com.datastax.oss.driver.internal.core.util.ArrayUtils;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableSet;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.UUID;
@@ -258,17 +260,19 @@ public class DefaultLoadBalancingPolicyQueryPlanTest extends BasicLoadBalancingP
   }
 
   private void givenThreeReplicas() {
+    ImmutableList<Node> replicas = ImmutableList.of(node1, node3, node5);
     given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
     given(request.getRoutingKey()).willReturn(ROUTING_KEY);
-    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
-        .willReturn(ImmutableList.of(node1, node3, node5));
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY)).willReturn(replicas);
     // Recovery callbacks change live-set insertion order; keep the replica shuffle deterministic.
     willAnswer(
             invocation -> {
               Object[] nodes = invocation.getArgument(0);
-              nodes[0] = node1;
-              nodes[1] = node3;
-              nodes[2] = node5;
+              int replicaCount = invocation.getArgument(1);
+              assertThat(replicaCount).isEqualTo(replicas.size());
+              assertThat(Arrays.copyOf(nodes, replicaCount))
+                  .containsExactlyInAnyOrderElementsOf(replicas);
+              Arrays.sort(nodes, 0, replicaCount, Comparator.comparingInt(replicas::indexOf));
               return null;
             })
         .given(defaultPolicy)
