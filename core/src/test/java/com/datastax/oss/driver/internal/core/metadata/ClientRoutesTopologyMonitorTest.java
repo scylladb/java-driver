@@ -50,6 +50,7 @@ import java.net.SocketAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.MalformedInputException;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -60,8 +61,10 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -96,6 +99,8 @@ public class ClientRoutesTopologyMonitorTest {
   @SuppressWarnings("NewClassNamingConvention")
   static class TestableClientRoutesTopologyMonitor extends ClientRoutesTopologyMonitor {
     final List<String> capturedQueries = new ArrayList<>();
+    final AtomicInteger activeQueries = new AtomicInteger();
+    final AtomicInteger maxActiveQueries = new AtomicInteger();
 
     private static final AdminResult EMPTY_RESULT = AdminResultTestHelper.mockResult();
 
@@ -136,6 +141,12 @@ public class ClientRoutesTopologyMonitorTest {
 
     String lastCapturedQuery() {
       return capturedQueries.get(capturedQueries.size() - 1);
+    }
+
+    CompletionStage<AdminResult> trackQuery(CompletionStage<AdminResult> result) {
+      int active = activeQueries.incrementAndGet();
+      maxActiveQueries.accumulateAndGet(active, Math::max);
+      return result.whenComplete((ignored, error) -> activeQueries.decrementAndGet());
     }
 
     @Override
@@ -596,13 +607,13 @@ public class ClientRoutesTopologyMonitorTest {
             capturedQueries.add(queryString);
             if (!initDone) {
               initDone = true;
-              return CompletableFuture.completedFuture(emptyResult);
+              return trackQuery(CompletableFuture.completedFuture(emptyResult));
             }
             if (!firstPostInitDone) {
               firstPostInitDone = true;
-              return delayedFuture;
+              return trackQuery(delayedFuture);
             }
-            return CompletableFuture.completedFuture(emptyResult);
+            return trackQuery(CompletableFuture.completedFuture(emptyResult));
           }
         };
 
@@ -611,6 +622,109 @@ public class ClientRoutesTopologyMonitorTest {
         .thenReturn(CompletableFuture.completedFuture(null));
     h.init();
     return h;
+  }
+
+  @Test
+  public void should_run_refresh_enqueued_after_in_flight_completion() throws Exception {
+    assertLateEnqueueIsDrained(false, false);
+  }
+
+  @Test
+  public void should_run_refresh_enqueued_after_in_flight_failure() throws Exception {
+    assertLateEnqueueIsDrained(true, false);
+  }
+
+  @Test
+  public void should_discard_late_enqueue_after_close() throws Exception {
+    assertLateEnqueueIsDrained(false, true);
+  }
+
+  private void assertLateEnqueueIsDrained(boolean fail, boolean close) throws Exception {
+    CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
+    AdminResult empty = AdminResultTestHelper.mockResult();
+    TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
+    int initialQueries = h.capturedQueries.size();
+    h.refresh();
+
+    CountDownLatch coalescing = new CountDownLatch(1);
+    CountDownLatch resume = new CountDownLatch(1);
+    AtomicBoolean pause = new AtomicBoolean();
+    String hostId = UUID.randomUUID().toString();
+    List<String> hostIds =
+        new AbstractList<String>() {
+          @Override
+          public String get(int index) {
+            return Collections.singletonList(hostId).get(index);
+          }
+
+          @Override
+          public int size() {
+            return 1;
+          }
+
+          @Override
+          public boolean isEmpty() {
+            if (pause.compareAndSet(true, false)) {
+              coalescing.countDown();
+              try {
+                assertThat(resume.await(5, TimeUnit.SECONDS)).isTrue();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+              }
+            }
+            return false;
+          }
+        };
+    ClientRoutesUpdateEvent event = Mockito.mock(ClientRoutesUpdateEvent.class);
+    when(event.getConnectionIds()).thenReturn(Collections.singletonList(connectionId));
+    when(event.getHostIds()).thenReturn(hostIds);
+    eventBus.fire(event);
+
+    // Pause inside coalescing, after the caller captured the in-flight sentinel but before its
+    // queue update can succeed. The real drainer takes the old request and completes both queries.
+    pause.set(true);
+    CompletableFuture<Void> caller = CompletableFuture.runAsync(() -> h.refresh());
+    try {
+      assertThat(coalescing.await(5, TimeUnit.SECONDS)).isTrue();
+      if (close) {
+        h.close();
+      }
+      if (fail) {
+        delayed.completeExceptionally(new IllegalStateException("simulated query failure"));
+      } else {
+        delayed.complete(empty);
+      }
+      assertThat(h.capturedQueries).hasSize(initialQueries + (close ? 1 : 2));
+    } finally {
+      resume.countDown();
+      caller.get(5, TimeUnit.SECONDS);
+    }
+    // Resuming the failed atomic update enqueues after the old sentinel already completed. No
+    // unrelated refresh is fired to rescue it; a synchronous query must finish the handoff itself.
+    assertThat(h.capturedQueries).hasSize(initialQueries + (close ? 1 : 3));
+    assertThat(h.maxActiveQueries.get()).isEqualTo(1);
+    h.close();
+  }
+
+  @Test
+  public void should_drain_refresh_reentered_from_completion_before_next_query_starts()
+      throws Exception {
+    CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
+    AdminResult empty = AdminResultTestHelper.mockResult();
+    TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
+    int initialQueries = h.capturedQueries.size();
+    CompletionStage<Void> first = h.refresh();
+    h.refresh();
+    CompletableFuture<Void> reentered = first.thenRun(() -> h.refresh()).toCompletableFuture();
+
+    delayed.complete(empty);
+    reentered.get(5, TimeUnit.SECONDS);
+    assertThat(h.capturedQueries).hasSize(initialQueries + 3);
+    h.refresh().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertThat(h.capturedQueries).hasSize(initialQueries + 4);
+    assertThat(h.maxActiveQueries.get()).isEqualTo(1);
+    h.close();
   }
 
   @Test

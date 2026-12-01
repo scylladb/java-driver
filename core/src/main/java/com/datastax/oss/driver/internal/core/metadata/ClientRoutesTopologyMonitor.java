@@ -28,6 +28,7 @@ import com.datastax.oss.driver.internal.core.channel.DriverChannel;
 import com.datastax.oss.driver.internal.core.clientroutes.ClientRouteRecord;
 import com.datastax.oss.driver.internal.core.context.InternalDriverContext;
 import com.datastax.oss.driver.internal.core.util.RateLimitedLogger;
+import com.datastax.oss.driver.internal.core.util.concurrent.UncaughtExceptions;
 import com.datastax.oss.driver.shaded.guava.common.annotations.VisibleForTesting;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -272,6 +273,17 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
         // Another refresh is in-flight — queue this request (coalescing with any pending one).
         RefreshRequest incoming = new RefreshRequest(queryConnectionIds, eventHostIds);
         queuedRefresh.getAndUpdate(q -> q == null ? incoming : q.coalesce(incoming));
+        // Completion clears or re-arms the slot before invoking this callback. Rescue an enqueue
+        // that raced past the normal drain without taking work another drainer already owns.
+        existing
+            .whenComplete(
+                (ignored, error) -> {
+                  RefreshRequest queued = queuedRefresh.getAndSet(null);
+                  if (queued != null && !closed) {
+                    queryClientRoutesAndCache(queued.connectionIds, queued.hostIds);
+                  }
+                })
+            .exceptionally(UncaughtExceptions::log);
         LOG.debug("[{}] Client routes refresh in progress, request queued", logPrefix);
         return existing;
       }
