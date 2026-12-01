@@ -45,6 +45,7 @@ import io.netty.channel.ChannelPromise;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.mockito.InOrder;
 
@@ -580,6 +581,14 @@ public class ChannelPoolResizeTest extends ChannelPoolTestBase {
 
   private void awaitAdminTasks() throws InterruptedException {
     // The pool uses the only executor in the test group, so this runs after queued resize events.
-    context.getNettyOptions().adminEventExecutorGroup().next().submit(() -> {}).sync();
+    assertThat(
+            context
+                .getNettyOptions()
+                .adminEventExecutorGroup()
+                .next()
+                .submit(() -> {})
+                .await(10, TimeUnit.SECONDS))
+        .as("admin executor barrier completed")
+        .isTrue();
   }
 }

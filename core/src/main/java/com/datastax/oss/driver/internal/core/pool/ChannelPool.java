@@ -846,7 +846,7 @@ public class ChannelPool implements AsyncAutoCloseable {
           }
         }
         for (DriverChannel channel : closingChannels) {
-          // don't fire the close event, onChannelCloseStarted() already did it
+          // These channels were reported as closed when they left the live set.
           channel.closeFuture().addListener(channelCloseListener);
         }
       }
