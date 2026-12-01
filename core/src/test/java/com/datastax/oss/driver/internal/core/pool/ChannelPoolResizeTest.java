@@ -28,18 +28,24 @@ import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.loadbalancing.NodeDistance;
+import com.datastax.oss.driver.api.core.metadata.NodeState;
 import com.datastax.oss.driver.internal.core.channel.ChannelEvent;
 import com.datastax.oss.driver.internal.core.channel.DriverChannel;
 import com.datastax.oss.driver.internal.core.channel.MockChannelFactoryHelper;
 import com.datastax.oss.driver.internal.core.config.ConfigChangeEvent;
+import com.datastax.oss.driver.internal.core.metadata.NodeStateManager;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelPromise;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 import org.mockito.InOrder;
 
@@ -80,6 +86,161 @@ public class ChannelPoolResizeTest extends ChannelPoolTestBase {
     await().untilAsserted(() -> assertThat(pool.channels[0]).containsOnly(channel3, channel4));
 
     factoryHelper.verifyNoMoreCalls();
+  }
+
+  @Test
+  public void should_report_busy_shrink_once_and_keep_remaining_connection_up() throws Exception {
+    DriverChannel channel1 = newBusyChannel(1);
+    DriverChannel channel2 = newBusyChannel(2);
+    ChannelPool pool = initShrinkPool(1, channel1, channel2);
+
+    pool.resize(NodeDistance.LOCAL);
+    awaitCloseCallbacks();
+
+    assertThat(pool.size()).isEqualTo(1);
+    assertThat(node.getOpenConnections()).isEqualTo(1);
+    assertThat(node.getState()).isEqualTo(NodeState.UP);
+    verify(eventBus, times(1)).fire(ChannelEvent.channelClosed(node));
+    verify(eventBus, never()).fire(ChannelEvent.reconnectionStarted(node));
+
+    // Completing the draining channel must not report it a second time either.
+    ((ChannelPromise) channel1.closeFuture()).setSuccess();
+    awaitCloseCallbacks();
+    assertThat(node.getOpenConnections()).isEqualTo(1);
+    verify(eventBus, times(1)).fire(ChannelEvent.channelClosed(node));
+    pool.forceCloseAsync();
+    awaitCloseCallbacks();
+    verify(channel1, never()).forceClose();
+    verify(channel2).forceClose();
+    ((ChannelPromise) channel2.closeFuture()).setSuccess();
+    assertThatStage(pool.closeFuture()).isSuccess();
+    assertThat(node.getOpenConnections()).isZero();
+  }
+
+  @Test
+  public void should_wait_for_busy_channels_after_shrinking_to_zero() throws Exception {
+    DriverChannel channel1 = newBusyChannel(1);
+    DriverChannel channel2 = newBusyChannel(2);
+    ChannelPool pool = initShrinkPool(0, channel1, channel2);
+
+    pool.resize(NodeDistance.LOCAL);
+    awaitCloseCallbacks();
+
+    assertThat(pool.size()).isZero();
+    assertThat(node.getOpenConnections()).isZero();
+    verify(eventBus, times(2)).fire(ChannelEvent.channelClosed(node));
+    verify(eventBus, never()).fire(ChannelEvent.reconnectionStarted(node));
+    CompletionStage<Void> closeFuture = pool.closeAsync();
+    awaitCloseCallbacks();
+    assertThat(closeFuture.toCompletableFuture().isDone()).isFalse();
+    ((ChannelPromise) channel1.closeFuture()).setSuccess();
+    awaitCloseCallbacks();
+    assertThat(closeFuture.toCompletableFuture().isDone()).isFalse();
+    ((ChannelPromise) channel2.closeFuture()).setSuccess();
+    assertThatStage(closeFuture).isSuccess();
+    verify(channel1, times(1)).close();
+    verify(channel2, times(1)).close();
+    verify(eventBus, times(2)).fire(ChannelEvent.channelClosed(node));
+  }
+
+  @Test
+  public void should_force_close_shrunk_channel_before_close_started_notification()
+      throws Exception {
+    DriverChannel channel1 = newMockDriverChannel(1);
+    DriverChannel channel2 = newMockDriverChannel(2);
+    ChannelPool pool = initShrinkPool(1, channel1, channel2);
+
+    pool.resize(NodeDistance.LOCAL);
+    awaitCloseCallbacks();
+    CompletionStage<Void> closeFuture = pool.forceCloseAsync();
+    awaitCloseCallbacks();
+
+    verify(channel1).forceClose();
+    verify(channel2).forceClose();
+    assertThat(closeFuture.toCompletableFuture().isDone()).isFalse();
+    // A late graceful-close notification after pool shutdown must have no side effects.
+    ((ChannelPromise) channel1.closeStartedFuture()).setSuccess();
+    ((ChannelPromise) channel1.closeFuture()).setSuccess();
+    awaitCloseCallbacks();
+    assertThat(closeFuture.toCompletableFuture().isDone()).isFalse();
+    ((ChannelPromise) channel2.closeFuture()).setSuccess();
+    assertThatStage(closeFuture).isSuccess();
+    assertThat(node.getOpenConnections()).isZero();
+    verify(eventBus, times(2)).fire(ChannelEvent.channelClosed(node));
+    verify(eventBus, never()).fire(ChannelEvent.reconnectionStarted(node));
+  }
+
+  @Test
+  public void should_report_immediately_closed_shrunk_channel_once() throws Exception {
+    DriverChannel channel1 = newMockDriverChannel(1);
+    DriverChannel channel2 = newMockDriverChannel(2);
+    ChannelPromise closeFuture = (ChannelPromise) channel1.closeFuture();
+    when(channel1.close())
+        .thenAnswer(
+            invocation -> {
+              closeFuture.setSuccess();
+              return closeFuture;
+            });
+    ChannelPool pool = initShrinkPool(1, channel1, channel2);
+
+    pool.resize(NodeDistance.LOCAL);
+    awaitCloseCallbacks();
+
+    assertThat(node.getOpenConnections()).isEqualTo(1);
+    verify(eventBus, times(1)).fire(ChannelEvent.channelClosed(node));
+    verify(eventBus, never()).fire(ChannelEvent.reconnectionStarted(node));
+    pool.forceCloseAsync();
+    awaitCloseCallbacks();
+    verify(channel1, never()).forceClose();
+    verify(channel2).forceClose();
+    ((ChannelPromise) channel2.closeFuture()).setSuccess();
+    assertThatStage(pool.closeFuture()).isSuccess();
+    assertThat(node.getOpenConnections()).isZero();
+  }
+
+  private DriverChannel newBusyChannel(int id) {
+    DriverChannel channel = newMockDriverChannel(id);
+    ChannelPromise closeStartedFuture = (ChannelPromise) channel.closeStartedFuture();
+    ChannelFuture closeFuture = channel.closeFuture();
+    when(channel.close())
+        .thenAnswer(
+            invocation -> {
+              closeStartedFuture.trySuccess();
+              return closeFuture;
+            });
+    return channel;
+  }
+
+  private ChannelPool initShrinkPool(int remaining, DriverChannel... channels) throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.CONNECTION_POOL_REMOTE_SIZE))
+        .thenReturn(channels.length);
+    when(defaultProfile.getInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE))
+        .thenReturn(remaining);
+    when(defaultProfile.getDuration(DefaultDriverOption.METADATA_TOPOLOGY_WINDOW))
+        .thenReturn(Duration.ZERO);
+    when(defaultProfile.getInt(DefaultDriverOption.METADATA_TOPOLOGY_MAX_EVENTS)).thenReturn(1);
+    new NodeStateManager(context);
+    MockChannelFactoryHelper.Builder factory = MockChannelFactoryHelper.builder(channelFactory);
+    for (DriverChannel channel : channels) {
+      factory.success(node, channel);
+    }
+    MockChannelFactoryHelper factoryHelper = factory.build();
+    CompletionStage<ChannelPool> poolFuture =
+        ChannelPool.init(node, null, NodeDistance.REMOTE, context, "test");
+    assertThatStage(poolFuture).isSuccess();
+    factoryHelper.waitForCalls(node, channels.length);
+    ChannelPool pool = poolFuture.toCompletableFuture().get();
+    awaitCloseCallbacks();
+    assertThat(pool.channels[0]).containsExactly(channels);
+    assertThat(node.getOpenConnections()).isEqualTo(channels.length);
+    return pool;
+  }
+
+  private void awaitCloseCallbacks() throws InterruptedException {
+    // The first barrier waits for resize and promise listeners; the second waits for the pool
+    // callbacks those listeners submit. Event counts are checked only after both have run.
+    awaitAdminTasks();
+    awaitAdminTasks();
   }
 
   @Test
@@ -420,6 +581,14 @@ public class ChannelPoolResizeTest extends ChannelPoolTestBase {
 
   private void awaitAdminTasks() throws InterruptedException {
     // The pool uses the only executor in the test group, so this runs after queued resize events.
-    context.getNettyOptions().adminEventExecutorGroup().next().submit(() -> {}).sync();
+    assertThat(
+            context
+                .getNettyOptions()
+                .adminEventExecutorGroup()
+                .next()
+                .submit(() -> {})
+                .await(10, TimeUnit.SECONDS))
+        .as("admin executor barrier completed")
+        .isTrue();
   }
 }
