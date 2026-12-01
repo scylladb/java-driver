@@ -95,6 +95,35 @@ public class HierarchyScannerTest {
   }
 
   @Test
+  public void should_stop_at_object_with_omitted_highest_ancestor() {
+    assert_default_highest_ancestor(false);
+  }
+
+  @Test
+  public void should_include_object_when_requested_with_omitted_highest_ancestor() {
+    assert_default_highest_ancestor(true);
+  }
+
+  private void assert_default_highest_ancestor(boolean includeHighestAncestor) {
+    MockClass object = c("java.lang.Object", null);
+    Mockito.when(context.getElementUtils().getTypeElement("java.lang.Object"))
+        .thenReturn(object.classElement);
+    HierarchyScanStrategy strategy = Mockito.mock(HierarchyScanStrategy.class);
+    Mockito.when(strategy.scanAncestors()).thenReturn(true);
+    Mockito.when(strategy.includeHighestAncestor()).thenReturn(includeHighestAncestor);
+    MockInterface parentInterface = i("parentInterface");
+    MockInterface childInterface = i("childInterface", parentInterface);
+    MockClass parent = c("parent", object);
+    MockClass child = c("child", strategy, null, parent, childInterface);
+
+    assertThat(HierarchyScanner.resolveTypeHierarchy(child.classElement, context).toString())
+        .isEqualTo(
+            includeHighestAncestor
+                ? "[child, parent, childInterface, java.lang.Object, parentInterface]"
+                : "[child, parent, childInterface, parentInterface]");
+  }
+
+  @Test
   public void should_not_scan_hierarchy_if_scanAncestors_is_false() {
     /*
      * given the following hierarchy

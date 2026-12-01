@@ -107,7 +107,9 @@ public class HierarchyScanner {
             if (context
                 .getClassUtils()
                 .isSame(candidate.getAnnotationType(), HierarchyScanStrategy.class)) {
-              ref.compareAndSet(defaultOptions, new HierarchyScanStrategyOptions(candidate));
+              ref.compareAndSet(
+                  defaultOptions,
+                  new HierarchyScanStrategyOptions(candidate, context.getElementUtils()));
               return false;
             }
           }
@@ -129,7 +131,8 @@ public class HierarchyScanner {
           elements.getTypeElement(defaultStrategy.highestAncestor().getName()).asType();
     }
 
-    HierarchyScanStrategyOptions(AnnotationMirror annotationMirror) {
+    HierarchyScanStrategyOptions(AnnotationMirror annotationMirror, Elements elements) {
+      this(elements);
       for (Map.Entry<? extends ExecutableElement, ? extends AnnotationValue> entry :
           annotationMirror.getElementValues().entrySet()) {
         if (entry.getKey().getSimpleName().contentEquals("scanAncestors")) {
