@@ -18,6 +18,7 @@
 package com.datastax.oss.driver.internal.core.util.concurrent;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -160,6 +161,73 @@ public class ReconnectionTest {
     // Then
     assertThat(reconnection.isRunning()).isFalse();
     verify(onStopCallback).run();
+  }
+
+  @Test
+  public void should_reschedule_if_attempt_completes_exceptionally() {
+    when(reconnectionSchedule.nextDelay()).thenReturn(Duration.ofNanos(1));
+    reconnection.start();
+    runPendingTasks();
+    assertThat(reconnectionTask.callCount()).isEqualTo(1);
+
+    reconnectionTask.completeExceptionally(new IllegalStateException("test"));
+    runPendingTasks();
+
+    verify(reconnectionSchedule, times(2)).nextDelay();
+    runPendingTasks();
+    assertThat(reconnectionTask.callCount()).isEqualTo(2);
+    assertThat(reconnection.isRunning()).isTrue();
+
+    reconnectionTask.complete(true);
+    runPendingTasks();
+    assertThat(reconnection.isRunning()).isFalse();
+    verify(onStopCallback).run();
+  }
+
+  @Test
+  public void should_describe_an_exceptional_attempt_without_calling_it_startup() {
+    RateLimitedLogger limitedLogger = mock(RateLimitedLogger.class);
+    Reconnection reconnection =
+        new Reconnection(
+            "test",
+            channel.eventLoop(),
+            () -> reconnectionSchedule,
+            reconnectionTask,
+            onStartCallback,
+            onStopCallback,
+            limitedLogger);
+    when(reconnectionSchedule.nextDelay()).thenReturn(Duration.ofNanos(1));
+    reconnection.start();
+    runPendingTasks();
+    reconnection.stop();
+    runPendingTasks();
+    IllegalStateException error = new IllegalStateException("test");
+
+    reconnectionTask.completeExceptionally(error);
+    runPendingTasks();
+
+    verify(limitedLogger)
+        .warnWithException("[{}] Unexpected error during reconnection attempt", "test", error);
+    assertThat(reconnection.isRunning()).isFalse();
+  }
+
+  @Test
+  public void should_stop_after_current_attempt_completes_exceptionally() {
+    when(reconnectionSchedule.nextDelay()).thenReturn(Duration.ofNanos(1));
+    reconnection.start();
+    runPendingTasks();
+    assertThat(reconnectionTask.callCount()).isEqualTo(1);
+    reconnection.stop();
+    runPendingTasks();
+    assertThat(reconnection.isRunning()).isTrue();
+
+    reconnectionTask.completeExceptionally(new IllegalStateException("test"));
+    runPendingTasks();
+
+    assertThat(reconnection.isRunning()).isFalse();
+    verify(onStopCallback).run();
+    verify(reconnectionSchedule).nextDelay();
+    verifyNoMoreInteractions(reconnectionSchedule);
   }
 
   @Test
@@ -355,6 +423,12 @@ public class ReconnectionTest {
     private void complete(boolean outcome) {
       assertThat(nextResult != null || !nextResult.isDone()).isTrue();
       nextResult.complete(outcome);
+      nextResult = null;
+    }
+
+    private void completeExceptionally(Throwable error) {
+      assertThat(nextResult).isNotNull();
+      nextResult.completeExceptionally(error);
       nextResult = null;
     }
 

@@ -221,13 +221,13 @@ public class Reconnection {
 
   private void onNextAttemptCompleted(Boolean success, Throwable error) {
     assert executor.inEventLoop();
-    if (success) {
+    if (Boolean.TRUE.equals(success)) {
       LOG.debug("[{}] Reconnection successful", logPrefix);
       reallyStop();
     } else {
       if (error != null && !(error instanceof CancellationException)) {
         limitedLogger.warnWithException(
-            "[{}] Uncaught error while starting reconnection attempt", logPrefix, error);
+            "[{}] Unexpected error during reconnection attempt", logPrefix, error);
       }
       if (state == State.STOP_AFTER_CURRENT) {
         reallyStop();

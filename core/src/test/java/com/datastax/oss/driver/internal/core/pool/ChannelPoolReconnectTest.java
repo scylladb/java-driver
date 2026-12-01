@@ -43,6 +43,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 import org.mockito.InOrder;
 
@@ -140,6 +142,171 @@ public class ChannelPoolReconnectTest extends ChannelPoolTestBase {
 
     await().untilAsserted(() -> assertThat(pool.channels[0]).containsOnly(channel1, channel3));
 
+    factoryHelper.verifyNoMoreCalls();
+  }
+
+  @Test
+  public void should_discard_channels_from_an_exceptional_reconnection_attempt() throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE)).thenReturn(4);
+    DriverChannel survivor = newMockDriverChannel(1);
+    DriverChannel lost1 = newMockDriverChannel(2);
+    DriverChannel lost2 = newMockDriverChannel(3);
+    DriverChannel lost3 = newMockDriverChannel(4);
+    DriverChannel added = newMockDriverChannel(5);
+    DriverChannel broken = newMockDriverChannel(6);
+    DriverChannel unprocessed = newMockDriverChannel(7);
+    DriverChannel replacement1 = newMockDriverChannel(8);
+    DriverChannel replacement2 = newMockDriverChannel(9);
+    CompletableFuture<Boolean> cleanedBeforeNextAdminTask = new CompletableFuture<>();
+    when(broken.getShardId())
+        .thenAnswer(
+            ignored -> {
+              context
+                  .getNettyOptions()
+                  .adminEventExecutorGroup()
+                  .next()
+                  .execute(
+                      () ->
+                          cleanedBeforeNextAdminTask.complete(
+                              broken.closeFuture().isSuccess()
+                                  && unprocessed.closeFuture().isSuccess()));
+              throw new IllegalStateException("processing failure");
+            });
+    for (DriverChannel channel : new DriverChannel[] {broken, unprocessed}) {
+      when(channel.close())
+          .thenAnswer(
+              ignored -> {
+                ((ChannelPromise) channel.closeFuture()).trySuccess();
+                return channel.closeFuture();
+              });
+    }
+    CompletableFuture<DriverChannel> addedFuture = new CompletableFuture<>();
+    CompletableFuture<DriverChannel> brokenFuture = new CompletableFuture<>();
+    CompletableFuture<DriverChannel> unprocessedFuture = new CompletableFuture<>();
+    MockChannelFactoryHelper factoryHelper =
+        MockChannelFactoryHelper.builder(channelFactory)
+            .success(node, survivor)
+            .success(node, lost1)
+            .success(node, lost2)
+            .success(node, lost3)
+            .pending(node, addedFuture)
+            .pending(node, brokenFuture)
+            .pending(node, unprocessedFuture)
+            .success(node, replacement1)
+            .success(node, replacement2)
+            .build();
+
+    CompletionStage<ChannelPool> poolFuture =
+        ChannelPool.init(node, null, NodeDistance.LOCAL, context, "test");
+    factoryHelper.waitForCalls(node, 4);
+    assertThatStage(poolFuture).isSuccess();
+    ChannelPool pool = poolFuture.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    for (DriverChannel channel : new DriverChannel[] {lost1, lost2, lost3}) {
+      ((ChannelPromise) channel.closeFuture()).setFailure(new Exception("lost channel"));
+    }
+    verify(eventBus, VERIFY_TIMEOUT.times(3)).fire(ChannelEvent.channelClosed(node));
+    pool.reconnectNow();
+    factoryHelper.waitForCalls(node, 3);
+    addedFuture.complete(added);
+    brokenFuture.complete(broken);
+    unprocessedFuture.complete(unprocessed);
+
+    verify(broken, VERIFY_TIMEOUT).close();
+    verify(unprocessed, VERIFY_TIMEOUT).close();
+    assertThat(cleanedBeforeNextAdminTask.get(5, TimeUnit.SECONDS)).isTrue();
+    verify(reconnectionSchedule, VERIFY_TIMEOUT.times(2)).nextDelay();
+    await()
+        .atMost(5, TimeUnit.SECONDS)
+        .untilAsserted(() -> assertThat(pool.channels[0]).containsOnly(survivor, added));
+
+    pool.reconnectNow();
+    factoryHelper.waitForCalls(node, 2);
+    await()
+        .atMost(5, TimeUnit.SECONDS)
+        .untilAsserted(
+            () ->
+                assertThat(pool.channels[0])
+                    .containsOnly(survivor, added, replacement1, replacement2));
+    verify(added, never()).close();
+    verify(added, never()).forceClose();
+    verify(eventBus, VERIFY_TIMEOUT.times(7)).fire(ChannelEvent.channelOpened(node));
+    factoryHelper.verifyNoMoreCalls();
+  }
+
+  @Test
+  public void should_remove_channel_when_open_notification_fails() throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.CONNECTION_POOL_LOCAL_SIZE)).thenReturn(2);
+    DriverChannel survivor = newMockDriverChannel(1);
+    DriverChannel lost = newMockDriverChannel(2);
+    DriverChannel broken = newMockDriverChannel(3);
+    DriverChannel replacement = newMockDriverChannel(4);
+    when(broken.close())
+        .thenAnswer(
+            ignored -> {
+              ((ChannelPromise) broken.closeFuture()).trySuccess();
+              return broken.closeFuture();
+            });
+    CompletableFuture<DriverChannel> brokenFuture = new CompletableFuture<>();
+    MockChannelFactoryHelper factoryHelper =
+        MockChannelFactoryHelper.builder(channelFactory)
+            .success(node, survivor)
+            .success(node, lost)
+            .pending(node, brokenFuture)
+            .success(node, replacement)
+            .build();
+    AtomicBoolean failNotification = new AtomicBoolean(false);
+    AtomicInteger firstConnectionCount = new AtomicInteger();
+    AtomicInteger secondConnectionCount = new AtomicInteger();
+    for (AtomicInteger count : new AtomicInteger[] {firstConnectionCount, secondConnectionCount}) {
+      eventBus.register(
+          ChannelEvent.class,
+          event -> {
+            if (event.type == ChannelEvent.Type.OPENED) {
+              count.incrementAndGet();
+              if (failNotification.getAndSet(false)) {
+                throw new IllegalStateException("notification failure");
+              }
+            } else if (event.type == ChannelEvent.Type.CLOSED) {
+              count.decrementAndGet();
+            }
+          });
+    }
+    CompletionStage<ChannelPool> poolFuture =
+        ChannelPool.init(node, null, NodeDistance.LOCAL, context, "test");
+    factoryHelper.waitForCalls(node, 2);
+    assertThatStage(poolFuture).isSuccess();
+    ChannelPool pool = poolFuture.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    failNotification.set(true);
+
+    ((ChannelPromise) lost.closeFuture()).setFailure(new Exception("lost channel"));
+    verify(eventBus, VERIFY_TIMEOUT).fire(ChannelEvent.channelClosed(node));
+    pool.reconnectNow();
+    factoryHelper.waitForCall(node);
+    brokenFuture.complete(broken);
+    verify(broken, VERIFY_TIMEOUT).close();
+    assertThat(broken.closeFuture()).isSuccess();
+    verify(reconnectionSchedule, VERIFY_TIMEOUT.times(2)).nextDelay();
+    await()
+        .atMost(5, TimeUnit.SECONDS)
+        .untilAsserted(
+            () -> {
+              assertThat(pool.channels[0]).containsOnly(survivor);
+              assertThat(firstConnectionCount).hasValue(1);
+              assertThat(secondConnectionCount).hasValue(1);
+            });
+
+    pool.reconnectNow();
+    factoryHelper.waitForCall(node);
+    await()
+        .atMost(5, TimeUnit.SECONDS)
+        .untilAsserted(
+            () -> {
+              assertThat(pool.channels[0]).containsOnly(survivor, replacement);
+              assertThat(firstConnectionCount).hasValue(2);
+              assertThat(secondConnectionCount).hasValue(2);
+            });
+    verify(survivor, never()).close();
+    verify(eventBus, VERIFY_TIMEOUT).fire(ChannelEvent.reconnectionStopped(node));
     factoryHelper.verifyNoMoreCalls();
   }
 

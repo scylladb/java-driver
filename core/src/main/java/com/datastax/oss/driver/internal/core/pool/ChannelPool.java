@@ -359,7 +359,6 @@ public class ChannelPool implements AsyncAutoCloseable {
 
     private void addChannel(DriverChannel c) {
       channels[c.getShardId()].add(c);
-      eventBus.fire(ChannelEvent.channelOpened(node));
       c.closeStartedFuture()
           .addListener(
               f ->
@@ -372,6 +371,7 @@ public class ChannelPool implements AsyncAutoCloseable {
                   adminExecutor
                       .submit(() -> onChannelClosed(c))
                       .addListener(UncaughtExceptions::log));
+      eventBus.fire(ChannelEvent.channelOpened(node));
     }
 
     private void initialize(DriverChannel c) {
@@ -559,7 +559,12 @@ public class ChannelPool implements AsyncAutoCloseable {
         }
       }
       return CompletableFutures.allDone(pendingChannels)
-          .thenApplyAsync(this::onAllConnected, adminExecutor);
+          .thenApplyAsync(this::onAllConnected, adminExecutor)
+          .whenComplete(
+              (ignored, error) -> {
+                pendingChannels.forEach(channel -> channel.thenAccept(DriverChannel::close));
+                pendingChannels.clear();
+              });
     }
 
     private void handleError(
@@ -595,7 +600,8 @@ public class ChannelPool implements AsyncAutoCloseable {
       assert adminExecutor.inEventLoop();
       Throwable[] fatalError = new Throwable[1];
       int[] invalidKeyspaceErrors = new int[] {0};
-      for (CompletionStage<DriverChannel> pendingChannel : pendingChannels) {
+      int attemptedChannelCount = pendingChannels.size();
+      for (CompletionStage<DriverChannel> pendingChannel : new ArrayList<>(pendingChannels)) {
         CompletableFuture<DriverChannel> future = pendingChannel.toCompletableFuture();
         assert future.isDone();
         if (future.isCompletedExceptionally()) {
@@ -643,10 +649,11 @@ public class ChannelPool implements AsyncAutoCloseable {
             }
           }
         }
+        pendingChannels.remove(pendingChannel);
       }
       // If all channels failed, assume the keyspace is wrong
       invalidKeyspace =
-          invalidKeyspaceErrors[0] > 0 && invalidKeyspaceErrors[0] == pendingChannels.size();
+          invalidKeyspaceErrors[0] > 0 && invalidKeyspaceErrors[0] == attemptedChannelCount;
 
       pendingChannels.clear();
 

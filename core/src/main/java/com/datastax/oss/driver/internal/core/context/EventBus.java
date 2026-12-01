@@ -20,6 +20,7 @@ package com.datastax.oss.driver.internal.core.context;
 import com.datastax.oss.driver.shaded.guava.common.collect.HashMultimap;
 import com.datastax.oss.driver.shaded.guava.common.collect.Multimaps;
 import com.datastax.oss.driver.shaded.guava.common.collect.SetMultimap;
+import java.util.ArrayList;
 import java.util.function.Consumer;
 import net.jcip.annotations.ThreadSafe;
 import org.slf4j.Logger;
@@ -84,17 +85,39 @@ public class EventBus {
    *
    * <p>The listeners are invoked on the calling thread. It's their responsibility to schedule event
    * processing asynchronously if needed.
+   *
+   * <p>If listeners throw runtime exceptions, the first exception is rethrown after notifying the
+   * remaining listeners. Additional exceptions are attached as suppressed exceptions. If a listener
+   * throws an {@link Error}, it propagates immediately, with any earlier runtime exception attached
+   * as a suppressed exception.
    */
   public void fire(Object event) {
     LOG.debug("[{}] Firing an instance of {}: {}", logPrefix, event.getClass(), event);
     // if the exact match thing gets too cumbersome, we can reconsider, but I'd like to avoid
     // scanning all the keys with instanceof checks.
     Class<?> eventClass = event.getClass();
-    for (Consumer<?> l : listeners.get(eventClass)) {
+    RuntimeException firstFailure = null;
+    for (Consumer<?> l : new ArrayList<>(listeners.get(eventClass))) {
       @SuppressWarnings("unchecked")
       Consumer<Object> listener = (Consumer<Object>) l;
       LOG.debug("[{}] Notifying {} of {}", logPrefix, listener, event);
-      listener.accept(event);
+      try {
+        listener.accept(event);
+      } catch (RuntimeException error) {
+        if (firstFailure == null) {
+          firstFailure = error;
+        } else if (firstFailure != error) {
+          firstFailure.addSuppressed(error);
+        }
+      } catch (Error error) {
+        if (firstFailure != null) {
+          error.addSuppressed(firstFailure);
+        }
+        throw error;
+      }
+    }
+    if (firstFailure != null) {
+      throw firstFailure;
     }
   }
 }

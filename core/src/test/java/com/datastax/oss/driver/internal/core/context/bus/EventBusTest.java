@@ -18,10 +18,14 @@
 package com.datastax.oss.driver.internal.core.context.bus;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.datastax.oss.driver.internal.core.context.EventBus;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -51,6 +55,119 @@ public class EventBusTest {
         .hasSize(2)
         .containsEntry("listener1", event)
         .containsEntry("listener2", event);
+  }
+
+  @Test
+  public void should_notify_remaining_listeners_before_propagating_failure() {
+    RuntimeException error = new IllegalStateException("notification failure");
+    for (String name : new String[] {"listener1", "listener2", "listener3"}) {
+      bus.register(
+          ChildEvent.class,
+          e -> {
+            results.put(name, e);
+            if (results.size() == 1) {
+              throw error;
+            }
+          });
+    }
+
+    assertThatThrownBy(() -> bus.fire(event)).isSameAs(error);
+
+    assertThat(results)
+        .hasSize(3)
+        .containsEntry("listener1", event)
+        .containsEntry("listener2", event)
+        .containsEntry("listener3", event);
+  }
+
+  @Test
+  public void should_preserve_failures_from_multiple_listeners() {
+    List<RuntimeException> errors = new ArrayList<>();
+    for (String name : new String[] {"listener1", "listener2", "listener3"}) {
+      bus.register(
+          ChildEvent.class,
+          e -> {
+            RuntimeException error = new IllegalStateException(name);
+            errors.add(error);
+            throw error;
+          });
+    }
+
+    assertThatThrownBy(() -> bus.fire(event)).isSameAs(errors.get(0));
+
+    assertThat(errors).hasSize(3);
+    assertThat(errors.get(0).getSuppressed()).containsExactly(errors.get(1), errors.get(2));
+  }
+
+  @Test
+  public void should_attach_earlier_failure_to_propagating_error() {
+    RuntimeException failure = new IllegalStateException("notification failure");
+    Error error = new AssertionError("listener error");
+    for (String name : new String[] {"listener1", "listener2", "listener3"}) {
+      bus.register(
+          ChildEvent.class,
+          e -> {
+            results.put(name, e);
+            if (results.size() == 1) {
+              throw failure;
+            }
+            throw error;
+          });
+    }
+
+    assertThatThrownBy(() -> bus.fire(event)).isSameAs(error);
+
+    assertThat(results).hasSize(2);
+    assertThat(error.getSuppressed()).containsExactly(failure);
+  }
+
+  @Test
+  public void should_notify_remaining_listeners_when_the_same_failure_is_thrown_again() {
+    RuntimeException error = new IllegalStateException("shared notification failure");
+    for (String name : new String[] {"listener1", "listener2", "listener3"}) {
+      bus.register(
+          ChildEvent.class,
+          e -> {
+            results.put(name, e);
+            throw error;
+          });
+    }
+
+    assertThatThrownBy(() -> bus.fire(event)).isSameAs(error);
+
+    assertThat(results).hasSize(3);
+    assertThat(error.getSuppressed()).isEmpty();
+  }
+
+  @Test
+  public void should_notify_remaining_listeners_when_a_failing_listener_unregisters_itself() {
+    RuntimeException error = new IllegalStateException("notification failure");
+    for (String name : new String[] {"listener1", "listener2", "listener3"}) {
+      bus.register(
+          ChildEvent.class,
+          new Consumer<ChildEvent>() {
+            @Override
+            public void accept(ChildEvent e) {
+              results.put(name, e);
+              bus.unregister(this, ChildEvent.class);
+              if (results.size() == 1) {
+                throw error;
+              }
+            }
+          });
+    }
+
+    assertThatThrownBy(() -> bus.fire(event)).isSameAs(error);
+
+    assertThat(results)
+        .hasSize(3)
+        .containsEntry("listener1", event)
+        .containsEntry("listener2", event)
+        .containsEntry("listener3", event);
+
+    results.clear();
+    bus.fire(event);
+    assertThat(results).isEmpty();
   }
 
   @Test
