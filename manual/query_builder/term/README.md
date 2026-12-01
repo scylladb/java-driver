@@ -93,6 +93,10 @@ selectFrom("sensor_data")
 // SELECT * FROM sensor_data WHERE id=? AND unix_timestamp>tounixtimestamp(now())-3600
 ```
 
+Subtraction and negation keep their compact output, such as `5-1` and `-a`. When the operand
+starts with `-`, a space separates the minus signs: `5- -1` and `- -a`. This prevents `--`
+from starting a CQL line comment.
+
 Operations can be nested, and will get parenthesized according to the usual precedence rules.
 
 ### Type hints

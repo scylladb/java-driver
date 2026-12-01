@@ -96,6 +96,39 @@ public class SelectSelectorTest {
   }
 
   @Test
+  public void should_separate_subtraction_from_negative_selectors() {
+    assertThat(
+            selectFrom("t").subtract(Selector.column("a"), Selector.negate(Selector.column("b"))))
+        .hasCql("SELECT a- -b FROM t");
+    assertThat(selectFrom("t").subtract(literal(5), literal(-1))).hasCql("SELECT 5- -1 FROM t");
+    assertThat(
+            selectFrom("t")
+                .subtract(Selector.column("a"), raw("-b"))
+                .column("c")
+                .whereColumn("k")
+                .isEqualTo(literal(1))
+                .limit(10))
+        .hasCql("SELECT a- -b,c FROM t WHERE k=1 LIMIT 10");
+  }
+
+  @Test
+  public void should_separate_negation_from_negative_selectors() {
+    assertThat(selectFrom("t").negate(Selector.negate(Selector.column("a"))))
+        .hasCql("SELECT - -a FROM t");
+    assertThat(selectFrom("t").negate(literal(-1))).hasCql("SELECT - -1 FROM t");
+    assertThat(selectFrom("t").negate(Selector.negate(Selector.negate(literal(-1)))))
+        .hasCql("SELECT - - - -1 FROM t");
+    assertThat(selectFrom("t").negate(literal(1))).hasCql("SELECT -1 FROM t");
+    assertThat(selectFrom("t").subtract(literal(5), literal(1))).hasCql("SELECT 5-1 FROM t");
+    assertThat(selectFrom("t").negate(Selector.column("a"))).hasCql("SELECT -a FROM t");
+    assertThat(selectFrom("t").subtract(Selector.column("a"), Selector.column("b")))
+        .hasCql("SELECT a-b FROM t");
+    assertThat(selectFrom("t").negate(raw(""))).hasCql("SELECT - FROM t");
+    assertThat(selectFrom("t").subtract(Selector.column("a"), raw(" -b")))
+        .hasCql("SELECT a- -b FROM t");
+  }
+
+  @Test
   public void should_generate_field_selectors() {
     assertThat(selectFrom("foo").field("user", "name")).hasCql("SELECT user.name FROM foo");
     assertThat(selectFrom("foo").field(Selector.field("user", "address"), "city"))

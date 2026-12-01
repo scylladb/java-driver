@@ -46,7 +46,15 @@ public abstract class ArithmeticTerm implements Term {
     if (parenthesize) {
       builder.append('(');
     }
+    int childStart = builder.length();
     child.appendTo(builder);
+    if (childStart > 0
+        && builder.charAt(childStart - 1) == '-'
+        && builder.length() > childStart
+        && builder.charAt(childStart) == '-') {
+      // Separate adjacent minus signs without changing other arithmetic output.
+      builder.insert(childStart, ' ');
+    }
     if (parenthesize) {
       builder.append(')');
     }

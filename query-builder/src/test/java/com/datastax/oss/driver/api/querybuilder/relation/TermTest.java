@@ -47,6 +47,7 @@ import com.datastax.oss.driver.api.core.type.TupleType;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import com.datastax.oss.driver.api.core.type.codec.CodecNotFoundException;
 import com.datastax.oss.driver.api.querybuilder.CharsetCodec;
+import com.datastax.oss.driver.api.querybuilder.QueryBuilder;
 import com.datastax.oss.driver.internal.core.type.UserDefinedTypeBuilder;
 import com.datastax.oss.driver.shaded.guava.common.base.Charsets;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
@@ -68,6 +69,36 @@ public class TermTest {
         .hasCql("a*b%(c*d)");
     assertThat(remainder(multiply(raw("a"), raw("b")), remainder(raw("c"), raw("d"))))
         .hasCql("a*b%(c%d)");
+  }
+
+  @Test
+  public void should_separate_subtraction_from_negative_terms() {
+    assertThat(subtract(QueryBuilder.bindMarker(), negate(QueryBuilder.bindMarker())))
+        .hasCql("?- -?");
+    assertThat(subtract(literal(5), literal(-1))).hasCql("5- -1");
+    assertThat(subtract(raw("a"), raw("-b"))).hasCql("a- -b");
+    assertThat(
+            QueryBuilder.selectFrom("t")
+                .all()
+                .whereColumn("a")
+                .isEqualTo(subtract(literal(5), literal(-1)))
+                .whereColumn("b")
+                .isEqualTo(QueryBuilder.bindMarker())
+                .limit(10))
+        .hasCql("SELECT * FROM t WHERE a=5- -1 AND b=? LIMIT 10");
+  }
+
+  @Test
+  public void should_separate_negation_from_negative_terms() {
+    assertThat(negate(negate(raw("a")))).hasCql("- -a");
+    assertThat(negate(literal(-1))).hasCql("- -1");
+    assertThat(negate(negate(negate(literal(-1))))).hasCql("- - - -1");
+    assertThat(negate(literal(1))).hasCql("-1");
+    assertThat(subtract(literal(5), literal(1))).hasCql("5-1");
+    assertThat(negate(raw("a"))).hasCql("-a");
+    assertThat(subtract(raw("a"), raw("b"))).hasCql("a-b");
+    assertThat(negate(raw(""))).hasCql("-");
+    assertThat(subtract(raw("a"), raw(" -b"))).hasCql("a- -b");
   }
 
   @Test
