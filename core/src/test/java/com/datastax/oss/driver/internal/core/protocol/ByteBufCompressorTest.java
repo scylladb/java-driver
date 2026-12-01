@@ -29,6 +29,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.UnpooledDirectByteBuf;
 import io.netty.buffer.UnpooledHeapByteBuf;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -296,9 +297,9 @@ public class ByteBufCompressorTest {
   /**
    * The same input on the other algorithm. inputNioBuffer hands a heap copy to Snappy's native
    * path, which rejects it; filed as scylladb/java-driver#1090 and pinned here so a change to the
-   * routing predicate, or a snappy-java bump, cannot land silently. The direct output buffer
-   * allocated before the try leaks with it, because catch (IOException) does not catch an Error --
-   * scylladb/java-driver#1112. Only releaseAll() keeps that invisible here.
+   * routing predicate, or a snappy-java bump, cannot land silently. SnappyError extends Error, so
+   * catch (Exception) — matching Lz4Compressor — still does not fire; the direct output stays at
+   * refCnt 1 until releaseAll(). That Error gap is intentional parity with LZ4 (#1112).
    */
   @Test
   public void should_reject_a_composite_direct_buffer_with_snappy() {
@@ -313,9 +314,68 @@ public class ByteBufCompressorTest {
     try {
       assertThat(composite.nioBufferCount()).isGreaterThan(1);
       assertThatThrownBy(() -> snappy.compress(composite)).isInstanceOf(SnappyError.class);
+      // Output allocated before the try; SnappyError skips catch (Exception).
+      assertThat(allocator.lastAllocated().refCnt()).isEqualTo(1);
     } finally {
       composite.release();
     }
+  }
+
+  /**
+   * Snappy's native compress does no bounds checking, so the LZ4 undersized-buffer trick cannot
+   * reach its catch. Force a RuntimeException from the output buffer instead: before #1112 that
+   * skipped catch (IOException) and leaked; with catch (Exception) the output is released.
+   */
+  @Test
+  public void should_release_the_output_buffer_when_direct_snappy_compression_fails() {
+    SnappyCompressor snappy = new SnappyCompressor(Mockito.mock(DriverContext.class));
+    ByteBuf input = allocator.directBuffer().writeBytes(PAYLOAD);
+    allocator.failNextAllocationOnAccess();
+
+    assertThatThrownBy(() -> snappy.compress(input))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("forced output failure");
+
+    assertThat(allocator.failingBuffer().refCnt()).isZero();
+  }
+
+  @Test
+  public void should_release_the_output_buffer_when_heap_snappy_compression_fails() {
+    SnappyCompressor snappy = new SnappyCompressor(Mockito.mock(DriverContext.class));
+    ByteBuf input = allocator.heapBuffer().writeBytes(PAYLOAD);
+    allocator.failNextAllocationOnAccess();
+
+    assertThatThrownBy(() -> snappy.compress(input))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("forced output failure");
+
+    assertThat(allocator.failingBuffer().refCnt()).isZero();
+  }
+
+  @Test
+  public void should_release_the_output_buffer_when_direct_snappy_decompression_fails() {
+    SnappyCompressor snappy = new SnappyCompressor(Mockito.mock(DriverContext.class));
+    ByteBuf compressed = snappy.compress(allocator.directBuffer().writeBytes(PAYLOAD));
+    allocator.failNextAllocationOnAccess();
+
+    assertThatThrownBy(() -> snappy.decompress(compressed))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("forced output failure");
+
+    assertThat(allocator.failingBuffer().refCnt()).isZero();
+  }
+
+  @Test
+  public void should_release_the_output_buffer_when_heap_snappy_decompression_fails() {
+    SnappyCompressor snappy = new SnappyCompressor(Mockito.mock(DriverContext.class));
+    ByteBuf compressed = snappy.compress(allocator.heapBuffer().writeBytes(PAYLOAD));
+    allocator.failNextAllocationOnAccess();
+
+    assertThatThrownBy(() -> snappy.decompress(compressed))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("forced output failure");
+
+    assertThat(allocator.failingBuffer().refCnt()).isZero();
   }
 
   private static byte[] notSnappy() {
@@ -334,7 +394,9 @@ public class ByteBufCompressorTest {
 
     private final List<ByteBuf> allocated = new ArrayList<>();
     private int nextCapacityCap = NO_CAP;
+    private boolean failNextOnAccess;
     private ByteBuf undersized;
+    private ByteBuf failing;
 
     TrackingAllocator() {
       super(false);
@@ -359,14 +421,25 @@ public class ByteBufCompressorTest {
     // output from the input buffer's own allocator, which is what makes them observable.
     private ByteBuf newBuffer(boolean direct, int initialCapacity, int maxCapacity) {
       boolean capped = nextCapacityCap != NO_CAP;
+      boolean failingAccess = failNextOnAccess;
       int capacity = capped ? Math.min(nextCapacityCap, initialCapacity) : initialCapacity;
       // Pin maxCapacity too, otherwise netty would silently grow the buffer back to what was asked.
       int max = capped ? capacity : maxCapacity;
       nextCapacityCap = NO_CAP;
-      ByteBuf buf =
-          direct
-              ? new UnpooledDirectByteBuf(this, capacity, max)
-              : new UnpooledHeapByteBuf(this, capacity, max);
+      failNextOnAccess = false;
+      ByteBuf buf;
+      if (failingAccess) {
+        buf =
+            direct
+                ? new FailingDirectByteBuf(this, capacity, max)
+                : new FailingHeapByteBuf(this, capacity, max);
+        failing = buf;
+      } else {
+        buf =
+            direct
+                ? new UnpooledDirectByteBuf(this, capacity, max)
+                : new UnpooledHeapByteBuf(this, capacity, max);
+      }
       if (capped) {
         undersized = buf;
       }
@@ -387,9 +460,23 @@ public class ByteBufCompressorTest {
       nextCapacityCap = capacity;
     }
 
+    /**
+     * Makes the next allocation throw {@link RuntimeException} when the compressor first touches
+     * its backing storage (NIO buffer or array). Used for Snappy, whose native path does not throw
+     * on an undersized destination the way LZ4 does.
+     */
+    void failNextAllocationOnAccess() {
+      failNextOnAccess = true;
+    }
+
     /** The buffer handed out for the request capped by {@link #undersizeNextAllocation(int)}. */
     ByteBuf undersizedBuffer() {
       return undersized;
+    }
+
+    /** The buffer handed out for the request armed by {@link #failNextAllocationOnAccess()}. */
+    ByteBuf failingBuffer() {
+      return failing;
     }
 
     void releaseAll() {
@@ -398,6 +485,47 @@ public class ByteBufCompressorTest {
           buf.release();
         }
       }
+    }
+  }
+
+  private static RuntimeException forcedOutputFailure() {
+    return new RuntimeException("forced output failure");
+  }
+
+  private static final class FailingDirectByteBuf extends UnpooledDirectByteBuf {
+    FailingDirectByteBuf(AbstractByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
+      super(alloc, initialCapacity, maxCapacity);
+    }
+
+    @Override
+    public ByteBuffer nioBuffer(int index, int length) {
+      throw forcedOutputFailure();
+    }
+
+    @Override
+    public ByteBuffer internalNioBuffer(int index, int length) {
+      throw forcedOutputFailure();
+    }
+  }
+
+  private static final class FailingHeapByteBuf extends UnpooledHeapByteBuf {
+    FailingHeapByteBuf(AbstractByteBufAllocator alloc, int initialCapacity, int maxCapacity) {
+      super(alloc, initialCapacity, maxCapacity);
+    }
+
+    @Override
+    public byte[] array() {
+      throw forcedOutputFailure();
+    }
+
+    @Override
+    public ByteBuffer nioBuffer(int index, int length) {
+      throw forcedOutputFailure();
+    }
+
+    @Override
+    public ByteBuffer internalNioBuffer(int index, int length) {
+      throw forcedOutputFailure();
     }
   }
 }
