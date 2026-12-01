@@ -19,6 +19,7 @@ package com.datastax.oss.driver.internal.core.type.codec;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.datastax.oss.driver.api.core.ProtocolVersion;
 import com.datastax.oss.driver.api.core.data.CqlDuration;
 import com.datastax.oss.driver.api.core.type.codec.TypeCodecs;
 import com.datastax.oss.driver.api.core.type.reflect.GenericType;
@@ -60,6 +61,22 @@ public class CqlDurationCodecTest extends CodecTestBase<CqlDuration> {
   public void should_format() {
     assertThat(format(DURATION)).isEqualTo("1mo2d3ns");
     assertThat(format(null)).isEqualTo("NULL");
+  }
+
+  @Test
+  public void should_preserve_minimum_components_through_binary_codec() {
+    CqlDuration minimum =
+        CqlDuration.newInstance(Integer.MIN_VALUE, Integer.MIN_VALUE, Long.MIN_VALUE);
+    assertThat(
+            codec.decode(codec.encode(minimum, ProtocolVersion.DEFAULT), ProtocolVersion.DEFAULT))
+        .isEqualTo(minimum);
+  }
+
+  @Test
+  public void should_format_minimum_components() {
+    CqlDuration minimum =
+        CqlDuration.newInstance(Integer.MIN_VALUE, Integer.MIN_VALUE, Long.MIN_VALUE);
+    assertThat(format(minimum)).isEqualTo("-178956970y8mo2147483648d2562047h47m16s854ms775us808ns");
   }
 
   @Test

@@ -283,10 +283,12 @@ public final class CqlDuration implements TemporalAmount, Serializable {
    */
   private static long append(
       @NonNull StringBuilder builder, long dividend, long divisor, @NonNull String unit) {
-    if (dividend == 0 || dividend < divisor) {
+    if (dividend / divisor == 0) {
       return dividend;
     }
-    builder.append(dividend / divisor).append(unit);
+    // Divide before taking the magnitude: Long.MIN_VALUE nanoseconds cannot be negated,
+    // but its quotient and remainder after division by NANOS_PER_HOUR can.
+    builder.append(Math.abs(dividend / divisor)).append(unit);
     return dividend % divisor;
   }
 
@@ -383,10 +385,10 @@ public final class CqlDuration implements TemporalAmount, Serializable {
     if (months < 0 || days < 0 || nanoseconds < 0) {
       builder.append('-');
     }
-    long remainder = append(builder, Math.abs(months), MONTHS_PER_YEAR, "y");
+    long remainder = append(builder, Math.abs((long) months), MONTHS_PER_YEAR, "y");
     append(builder, remainder, 1, "mo");
 
-    append(builder, Math.abs(days), 1, "d");
+    append(builder, Math.abs((long) days), 1, "d");
 
     if (nanoseconds != 0) {
       remainder = append(builder, Math.abs(nanoseconds), NANOS_PER_HOUR, "h");
