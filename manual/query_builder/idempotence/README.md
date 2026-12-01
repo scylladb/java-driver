@@ -158,9 +158,9 @@ added/removed:
 4. `appendSetElement` : idempotent if element is idempotent
 5. `prependSetElement` : idempotent if element is idempotent
 6. `removeSetElement` : idempotent if element is idempotent
-7. `appendMapElement` : idempotent if both key and value are idempotent
-8. `prependMapElement` : idempotent if both key and value are idempotent
-9. `removeMapElement` : idempotent if both key and value are idempotent
+7. `appendMapEntry` : idempotent if both key and value are idempotent
+8. `prependMapEntry` : idempotent if both key and value are idempotent
+9. `removeMapEntry` : idempotent if the key is idempotent; the value is ignored
 
 In practice, most invocations of the above methods will be idempotent because most collection 
 elements are. For example, the following statement is idempotent since `literal(1)` is also 

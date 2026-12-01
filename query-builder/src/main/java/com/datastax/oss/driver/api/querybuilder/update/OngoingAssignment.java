@@ -550,9 +550,9 @@ public interface OngoingAssignment {
   }
 
   /**
-   * Removes a single entry to a map column, as in {@code SET m=m-{?:?}}.
+   * Removes a single entry from a map column, as in {@code SET m=m-{?}}.
    *
-   * <p>The terms must be of the same type as the column's keys and values respectively.
+   * <p>The key must match the column's key type. The value is ignored and must be non-null.
    *
    * <p>This is a shortcut for {@link #set(Assignment) set(Assignment.removeMapEntry(columnId, key,
    * value)}.

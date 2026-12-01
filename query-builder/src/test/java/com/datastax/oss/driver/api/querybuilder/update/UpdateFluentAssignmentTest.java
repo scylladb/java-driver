@@ -23,6 +23,9 @@ import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.literal;
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.update;
 
 import com.datastax.oss.driver.api.querybuilder.Literal;
+import com.datastax.oss.driver.api.querybuilder.QueryBuilder;
+import com.datastax.oss.driver.api.querybuilder.term.Term;
+import com.datastax.oss.driver.internal.querybuilder.update.CollectionElementAssignment;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableList;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableSet;
@@ -200,6 +203,57 @@ public class UpdateFluentAssignmentTest {
                 .removeMapEntry("m", literal(1), literal("foo"))
                 .whereColumn("k")
                 .isEqualTo(bindMarker()))
-        .hasCql("UPDATE foo SET m=m-{1:'foo'} WHERE k=?");
+        .hasCql("UPDATE foo SET m=m-{1} WHERE k=?");
+  }
+
+  @Test
+  public void should_remove_map_key_without_rendering_value() {
+    assertThat(
+            update("foo")
+                .removeMapEntry("m", bindMarker("map_key"), bindMarker("ignored_value"))
+                .whereColumn("k")
+                .isEqualTo(bindMarker()))
+        .hasCql("UPDATE foo SET m=m-{:map_key} WHERE k=?");
+  }
+
+  @Test
+  public void should_ignore_map_removal_value_for_idempotence() {
+    org.assertj.core.api.Assertions.assertThat(
+            Assignment.removeMapEntry("m", literal("entry"), QueryBuilder.raw("now()"))
+                .isIdempotent())
+        .isTrue();
+    assertThat(
+            update("foo")
+                .removeMapEntry("m", literal("entry"), QueryBuilder.raw("now()"))
+                .whereColumn("k")
+                .isEqualTo(bindMarker()))
+        .hasCql("UPDATE foo SET m=m-{'entry'} WHERE k=?")
+        .isIdempotent();
+    assertThat(
+            update("foo")
+                .removeMapEntry("m", QueryBuilder.raw("now()"), literal("ignored"))
+                .whereColumn("k")
+                .isEqualTo(bindMarker()))
+        .hasCql("UPDATE foo SET m=m-{now()} WHERE k=?")
+        .isNotIdempotent();
+  }
+
+  @Test
+  public void should_retain_map_removal_operands_and_null_validation() {
+    Term key = bindMarker("map_key");
+    Term value = bindMarker("ignored_value");
+    CollectionElementAssignment assignment =
+        (CollectionElementAssignment) Assignment.removeMapEntry("m", key, value);
+    org.assertj.core.api.Assertions.assertThat(assignment.getKey()).isSameAs(key);
+    org.assertj.core.api.Assertions.assertThat(assignment.getValue()).isSameAs(value);
+    org.assertj.core.api.Assertions.assertThatThrownBy(
+            () -> Assignment.removeMapEntry("m", key, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThat(
+            update("foo")
+                .removeMapEntry("m", literal("entry"), literal(null))
+                .whereColumn("k")
+                .isEqualTo(bindMarker()))
+        .hasCql("UPDATE foo SET m=m-{'entry'} WHERE k=?");
   }
 }
