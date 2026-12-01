@@ -18,6 +18,8 @@
 package com.datastax.oss.driver.api.core.cql;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.mock;
 
 import com.datastax.oss.driver.api.core.CqlIdentifier;
 import org.junit.Test;
@@ -80,6 +82,48 @@ public class BatchStatementBuilderTest {
 
     BatchStatement copy =
         BatchStatement.builder(template).clearStatements().addStatement(newStatement).build();
+
+    assertThat(copy.getKeyspace()).isEqualTo(oldStatement.getKeyspace());
+  }
+
+  @Test
+  public void should_clear_template_keyspace_with_null_identifier() {
+    BatchStatement template = BatchStatement.newInstance(BatchType.LOGGED).setKeyspace("oldks");
+    SimpleStatement statement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (1)").setKeyspace("newks");
+
+    BatchStatement copy =
+        BatchStatement.builder(template)
+            .setKeyspace((CqlIdentifier) null)
+            .addStatement(statement)
+            .build();
+
+    assertThat(copy.getKeyspace()).isEqualTo(statement.getKeyspace());
+  }
+
+  @Test
+  public void should_clear_template_keyspace_with_null_string() {
+    BatchStatement template = BatchStatement.newInstance(BatchType.LOGGED).setKeyspace("oldks");
+    SimpleStatement statement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (1)").setKeyspace("newks");
+
+    BatchStatement copy =
+        BatchStatement.builder(template).setKeyspace((String) null).addStatement(statement).build();
+
+    assertThat(copy.getKeyspace()).isEqualTo(statement.getKeyspace());
+  }
+
+  @Test
+  public void should_preserve_effective_keyspace_from_custom_template() {
+    SimpleStatement oldStatement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (1)").setKeyspace("oldks");
+    SimpleStatement newStatement =
+        SimpleStatement.newInstance("INSERT INTO t (k) VALUES (2)").setKeyspace("newks");
+    BatchStatement template = BatchStatement.newInstance(BatchType.LOGGED, oldStatement);
+    BatchStatement customTemplate = mock(BatchStatement.class, delegatesTo(template));
+
+    BatchStatement copy =
+        BatchStatement.builder(customTemplate).clearStatements().addStatement(newStatement).build();
 
     assertThat(copy.getKeyspace()).isEqualTo(oldStatement.getKeyspace());
   }

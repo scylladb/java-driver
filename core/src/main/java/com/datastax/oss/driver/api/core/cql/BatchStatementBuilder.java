@@ -47,6 +47,7 @@ public class BatchStatementBuilder extends StatementBuilder<BatchStatementBuilde
 
   public BatchStatementBuilder(@NonNull BatchStatement template) {
     super(template);
+    // Custom templates expose only their effective keyspace; preserve it as an explicit value.
     this.keyspace =
         template instanceof DefaultBatchStatement
             ? ((DefaultBatchStatement) template).getExplicitKeyspace()
@@ -63,7 +64,7 @@ public class BatchStatementBuilder extends StatementBuilder<BatchStatementBuilde
    * @see BatchStatement#getKeyspace()
    */
   @NonNull
-  public BatchStatementBuilder setKeyspace(@NonNull CqlIdentifier keyspace) {
+  public BatchStatementBuilder setKeyspace(@Nullable CqlIdentifier keyspace) {
     this.keyspace = keyspace;
     return this;
   }
@@ -75,8 +76,8 @@ public class BatchStatementBuilder extends StatementBuilder<BatchStatementBuilde
    * @return this builder; never {@code null}.
    */
   @NonNull
-  public BatchStatementBuilder setKeyspace(@NonNull String keyspaceName) {
-    return setKeyspace(CqlIdentifier.fromCql(keyspaceName));
+  public BatchStatementBuilder setKeyspace(@Nullable String keyspaceName) {
+    return setKeyspace(keyspaceName == null ? null : CqlIdentifier.fromCql(keyspaceName));
   }
 
   /**
