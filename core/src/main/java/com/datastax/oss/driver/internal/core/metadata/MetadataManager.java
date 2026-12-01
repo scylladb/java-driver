@@ -432,7 +432,8 @@ public class MetadataManager implements AsyncAutoCloseable {
               address);
         }
       } catch (Throwable t) {
-        LOG.warn("[" + logPrefix + "] Unexpected exception while handling added node", logPrefix);
+        Loggers.warnWithException(
+            LOG, "[{}] Unexpected exception while handling added node", logPrefix, t);
       }
     }
 
