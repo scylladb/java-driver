@@ -54,6 +54,7 @@ import com.datastax.oss.driver.internal.core.metrics.MetricsFactory;
 import com.datastax.oss.driver.internal.core.metrics.SessionMetricUpdater;
 import com.datastax.oss.driver.internal.core.pool.ChannelPool;
 import com.datastax.oss.driver.internal.core.pool.ChannelPoolFactory;
+import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import io.netty.channel.DefaultEventLoopGroup;
 import io.netty.util.concurrent.EventExecutor;
 import java.nio.ByteBuffer;
@@ -61,6 +62,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -155,6 +157,38 @@ public class PoolManagerShutdownTest {
     drain();
     assertThat(init).isCompletedWithValue(null);
     assertLatePoolClosed();
+  }
+
+  @Test(timeout = 10000)
+  public void should_close_late_initial_pool_without_waiting_for_other_initial_pool()
+      throws Exception {
+    DefaultNode otherNode = mock(DefaultNode.class);
+    when(otherNode.getDistance()).thenReturn(NodeDistance.LOCAL);
+    when(metadata.getNodes())
+        .thenReturn(ImmutableMap.of(new UUID(0, 0), node, new UUID(0, 1), otherNode));
+    CompletableFuture<ChannelPool> otherInitialization = new CompletableFuture<>();
+    when(factory.init(eq(otherNode), any(), eq(NodeDistance.LOCAL), any(), any()))
+        .thenReturn(otherInitialization);
+    ChannelPool otherPool = mock(ChannelPool.class);
+    when(otherPool.getNode()).thenReturn(otherNode);
+    when(otherPool.forceCloseAsync()).thenReturn(CompletableFuture.completedFuture(null));
+
+    CompletableFuture<Void> init = manager.init(KEYSPACE).toCompletableFuture();
+    drain();
+    shutdown().get(5, TimeUnit.SECONDS);
+    onAdmin(() -> initialized.complete(pool));
+    drain();
+
+    assertThat(otherInitialization).isNotDone();
+    assertThat(init).isNotDone();
+    assertLatePoolClosed();
+
+    onAdmin(() -> otherInitialization.complete(otherPool));
+    drain();
+    assertThat(init).isCompletedWithValue(null);
+    assertLatePoolClosed();
+    verify(otherPool).forceCloseAsync();
+    assertThat(manager.getPools()).isEmpty();
   }
 
   @Test(timeout = 10000)
@@ -285,6 +319,19 @@ public class PoolManagerShutdownTest {
     drain();
     assertThat(init).hasFailedWithThrowableThat().isInstanceOf(InvalidKeyspaceException.class);
     assertLatePoolClosed();
+  }
+
+  @Test(timeout = 10000)
+  public void should_close_initial_pool_once_when_initialization_reports_invalid_keyspace()
+      throws Exception {
+    when(metadata.getNodes()).thenReturn(Collections.singletonMap(null, node));
+    when(pool.isInvalidKeyspace()).thenReturn(true);
+    CompletableFuture<Void> init = manager.init(KEYSPACE).toCompletableFuture();
+    onAdmin(() -> initialized.complete(pool));
+    drain();
+    assertThat(init).hasFailedWithThrowableThat().isInstanceOf(InvalidKeyspaceException.class);
+    manager.closeFuture().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    verify(pool).forceCloseAsync();
   }
 
   @Test(timeout = 10000)

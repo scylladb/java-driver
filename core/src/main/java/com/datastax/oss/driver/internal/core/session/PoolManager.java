@@ -238,10 +238,23 @@ public class PoolManager implements AsyncAutoCloseable {
           LOG.debug("[{}] Skipping {} because it is FORCED_DOWN", logPrefix, node);
         } else {
           LOG.debug("[{}] Creating a pool for {}", logPrefix, node);
-          poolStages.add(channelPoolFactory.init(node, keyspace, distance, context, logPrefix));
+          CompletionStage<ChannelPool> poolStage =
+              channelPoolFactory.init(node, keyspace, distance, context, logPrefix);
+          poolStages.add(poolStage);
+          poolStage
+              .thenAcceptAsync(this::onInitialPoolInitialized, adminExecutor)
+              .exceptionally(UncaughtExceptions::log);
         }
       }
       CompletableFutures.whenAllDone(poolStages, () -> this.onPoolsInit(poolStages), adminExecutor);
+    }
+
+    private void onInitialPoolInitialized(ChannelPool pool) {
+      assert adminExecutor.inEventLoop();
+      // Once the aggregate callback runs, it owns publication or closure of all initial pools.
+      if (!initialPoolStages.isEmpty() && (closeWasCalled || forceCloseWasCalled)) {
+        closeLatePool(pool);
+      }
     }
 
     private void onPoolsInit(List<CompletionStage<ChannelPool>> poolStages) {
