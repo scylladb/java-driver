@@ -218,8 +218,7 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
     for (int i = 0; i < currentNodes.length && replicaCount < allReplicasCount; i++) {
       Node node = (Node) currentNodes[i];
       if (allReplicas.contains(node)) {
-        if (Objects.equals(node.getRack(), getLocalRack())
-            && Objects.equals(node.getDatacenter(), getLocalDatacenter())) {
+        if (isInLocalRack(node)) {
           ArrayUtils.bubbleUp(currentNodes, i, localRackReplicaCount);
           localRackReplicaCount++;
         } else {
@@ -309,6 +308,11 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
         > getInFlight((Node) currentNodes[1], session)) {
       ArrayUtils.swap(currentNodes, 0, 1);
     }
+  }
+
+  private boolean isInLocalRack(Node node) {
+    return Objects.equals(node.getRack(), getLocalRack())
+        && Objects.equals(node.getDatacenter(), getLocalDatacenter());
   }
 
   @Override
