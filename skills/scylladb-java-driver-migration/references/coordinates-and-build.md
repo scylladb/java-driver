@@ -9,7 +9,9 @@ users](https://java-driver.docs.scylladb.com/stable/upgrade_guide/from_3x/index.
 table in the migration guide maps each `com.scylladb` 3.x artifact to its 4.x replacement. In
 addition:
 
-- Add `com.scylladb:java-driver-query-builder` only if the code uses `QueryBuilder`.
+- Add `com.scylladb:java-driver-query-builder` only if the code uses `QueryBuilder`. Code that
+  builds only fixed queries can use CQL strings instead; see [Query
+  Builder](statements-and-results.md#query-builder).
 - For `scylla-driver-extras`, add nothing: most of its codecs are in `java-driver-core` as
   `ExtraTypeCodecs`; see [types-and-codecs](types-and-codecs.md).
 - DataStax 3.x, `com.datastax.cassandra:cassandra-driver-core`, also moves to
