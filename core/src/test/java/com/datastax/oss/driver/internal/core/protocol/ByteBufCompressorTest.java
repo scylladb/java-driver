@@ -298,8 +298,7 @@ public class ByteBufCompressorTest {
    * The same input on the other algorithm. inputNioBuffer hands a heap copy to Snappy's native
    * path, which rejects it; filed as scylladb/java-driver#1090 and pinned here so a change to the
    * routing predicate, or a snappy-java bump, cannot land silently. SnappyError extends Error, so
-   * catch (Exception) — matching Lz4Compressor — still does not fire; the direct output stays at
-   * refCnt 1 until releaseAll(). That Error gap is intentional parity with LZ4 (#1112).
+   * catch (Exception) does not fire, so a separate catch (Error) releases the output (#1112).
    */
   @Test
   public void should_reject_a_composite_direct_buffer_with_snappy() {
@@ -314,8 +313,9 @@ public class ByteBufCompressorTest {
     try {
       assertThat(composite.nioBufferCount()).isGreaterThan(1);
       assertThatThrownBy(() -> snappy.compress(composite)).isInstanceOf(SnappyError.class);
-      // Output allocated before the try; SnappyError skips catch (Exception).
-      assertThat(allocator.lastAllocated().refCnt()).isEqualTo(1);
+      // Output allocated before the try; SnappyError skips catch (Exception) but is released by
+      // catch (Error).
+      assertThat(allocator.lastAllocated().refCnt()).isZero();
     } finally {
       composite.release();
     }

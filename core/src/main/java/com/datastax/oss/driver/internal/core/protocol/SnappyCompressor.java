@@ -72,6 +72,10 @@ public class SnappyCompressor extends ByteBufCompressor {
         throw (RuntimeException) e;
       }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      output.release();
+      throw e;
     }
     return output;
   }
@@ -103,6 +107,10 @@ public class SnappyCompressor extends ByteBufCompressor {
         throw (RuntimeException) e;
       }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      output.release();
+      throw e;
     }
     return output;
   }
@@ -144,6 +152,12 @@ public class SnappyCompressor extends ByteBufCompressor {
         throw (RuntimeException) e;
       }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      if (output != null) {
+        output.release();
+      }
+      throw e;
     }
     return output;
   }
@@ -182,6 +196,12 @@ public class SnappyCompressor extends ByteBufCompressor {
         throw (RuntimeException) e;
       }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      if (output != null) {
+        output.release();
+      }
+      throw e;
     }
     return output;
   }
