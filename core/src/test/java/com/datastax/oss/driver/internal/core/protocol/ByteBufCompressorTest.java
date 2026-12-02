@@ -322,9 +322,10 @@ public class ByteBufCompressorTest {
   }
 
   /**
-   * Snappy's native compress does no bounds checking, so the LZ4 undersized-buffer trick cannot
-   * reach its catch. Force a RuntimeException from the output buffer instead: before #1112 that
-   * skipped catch (IOException) and leaked; with catch (Exception) the output is released.
+   * Force a RuntimeException from the output buffer: before #1112 that skipped catch (IOException)
+   * and leaked; with catch (Exception) the output is released. (An undersized destination would
+   * also get there, since snappy-java's checkOutputSpace throws IllegalArgumentException before
+   * rawCompress, but the injected failure does not depend on that check.)
    */
   @Test
   public void should_release_the_output_buffer_when_direct_snappy_compression_fails() {
@@ -453,8 +454,7 @@ public class ByteBufCompressorTest {
 
     /**
      * Makes the next allocation only {@code capacity} bytes wide, so the compressor's output buffer
-     * is too small for the frame it is about to write. Opt-in per test on purpose: Snappy's native
-     * compress does no bounds checking, so it must never be handed an undersized buffer.
+     * is too small for the frame it is about to write. Opt-in per test: only the LZ4 tests use it.
      */
     void undersizeNextAllocation(int capacity) {
       nextCapacityCap = capacity;
@@ -462,8 +462,8 @@ public class ByteBufCompressorTest {
 
     /**
      * Makes the next allocation throw {@link RuntimeException} when the compressor first touches
-     * its backing storage (NIO buffer or array). Used for Snappy, whose native path does not throw
-     * on an undersized destination the way LZ4 does.
+     * its backing storage (NIO buffer or array). Used for Snappy, so that the failure comes from
+     * the output buffer itself rather than from snappy-java's own output-space check.
      */
     void failNextAllocationOnAccess() {
       failNextOnAccess = true;
