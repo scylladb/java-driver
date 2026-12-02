@@ -303,9 +303,17 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
     }
 
     // Reorder the first two replicas in the shuffled list based on the number of
-    // in-flight requests
-    if (getInFlight((Node) currentNodes[0], session)
-        > getInFlight((Node) currentNodes[1], session)) {
+    // in-flight requests, but don't put a remote-rack replica ahead of a healthy local-rack one:
+    // this session sends more of its requests to local-rack replicas, so they tend to have more in
+    // flight without being slower.
+    Node first = (Node) currentNodes[0];
+    Node second = (Node) currentNodes[1];
+    boolean keepLocalRackReplicaFirst =
+        getLocalRack() != null
+            && isInLocalRack(first)
+            && !isInLocalRack(second)
+            && !isUnhealthy(first, session, now);
+    if (!keepLocalRackReplicaFirst && getInFlight(first, session) > getInFlight(second, session)) {
       ArrayUtils.swap(currentNodes, 0, 1);
     }
   }

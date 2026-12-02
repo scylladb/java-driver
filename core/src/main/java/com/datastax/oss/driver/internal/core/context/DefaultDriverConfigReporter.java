@@ -746,9 +746,10 @@ public class DefaultDriverConfigReporter implements DriverConfigReporter {
    * avoidance, so the signal list is fixed and describes what {@code avoidSlowReplicas} actually
    * consults: a replica is demoted when it is both busy — {@code getInFlight} at or above the
    * in-flight threshold — and answering too rarely, measured by {@code NodeResponseRateSample}; the
-   * first two replicas are then swapped on in-flight count alone; and a replica that came up within
-   * the last {@code NEWLY_UP_INTERVAL} is treated specially, so that a node still recovering is not
-   * immediately handed the front of the query plan.
+   * first two replicas are then swapped on in-flight count, except that a remote-rack replica is
+   * never put ahead of a healthy local-rack one; and a replica that came up within the last {@code
+   * NEWLY_UP_INTERVAL} is treated specially, so that a node still recovering is not immediately
+   * handed the front of the query plan.
    *
    * <p>{@code latency} is deliberately not among them: those samples record <em>when</em> responses
    * arrived, not how long they took, so the driver has no latency-percentile host ordering to
