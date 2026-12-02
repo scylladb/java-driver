@@ -178,6 +178,10 @@ datastax-java-driver.basic.load-balancing-policy {
 The feature is disabled by default and unlike the local datacenter it will not be implicitly fetched from the provided
 contact points.
 
+With `slow-replica-avoidance` enabled (the default), a local-rack replica is only placed behind
+replicas from other racks when it looks unresponsive or came back up less than a minute ago. Having
+more requests in flight than a replica from another rack is not enough on its own.
+
 ##### Finding the local datacenter & local rack
 
 To check which datacenters are defined in a given cluster, you can run [`nodetool status`]. It will 
