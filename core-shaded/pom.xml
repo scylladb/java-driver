@@ -183,7 +183,7 @@
               <filters>
                 <!-- Exclude everything under META-INF -->
                 <filter>
-                  <artifact>org.apache.cassandra:*</artifact>
+                  <artifact>com.scylladb:*</artifact>
                   <excludes>
                     <!-- Don't exclude META-INF/services and META-INF/native-image -->
                     <exclude>META-INF/MANIFEST.MF</exclude>
