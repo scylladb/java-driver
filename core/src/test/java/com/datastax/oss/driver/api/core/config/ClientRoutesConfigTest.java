@@ -238,6 +238,13 @@ public class ClientRoutesConfigTest {
   }
 
   @Test
+  public void should_preserve_scoped_ipv6_override_validation() {
+    assertThatThrownBy(() -> new ClientRouteProxy("conn-id-1", "fe80::1%eth0"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("invalid characters");
+  }
+
+  @Test
   public void should_reject_connection_addr_with_spaces() {
     assertThatThrownBy(() -> new ClientRouteProxy("conn-id-1", "host name.example.com"))
         .isInstanceOf(IllegalArgumentException.class)
