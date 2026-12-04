@@ -25,6 +25,7 @@ under the License.
 -->
 
 ### 3.13.0.1
+- [bug] #1191: Return the minimum CDC token for partition keys with an invalid length
 - [bug] #1192: Ignore out-of-range SCYLLA_NR_SHARDS and SCYLLA_SHARD instead of failing pool init
 
 ### 3.13.0
