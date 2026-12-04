@@ -18,6 +18,7 @@
 package com.datastax.oss.driver.internal.core.clientroutes;
 
 import com.datastax.oss.driver.shaded.guava.common.net.InetAddresses;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.regex.Pattern;
 
 /** Validates a client-route hostname or IP address without resolving DNS. */
@@ -28,14 +29,14 @@ public final class ClientRouteAddressValidator {
   private ClientRouteAddressValidator() {}
 
   /** Validates a table address, which may include an IPv6 scope identifier. */
-  public static void validateRouteAddress(String address, String name) {
+  public static void validateRouteAddress(@NonNull String address, @NonNull String name) {
     if (isScopedIpv6(address)) {
       return;
     }
     validate(address, name);
   }
 
-  private static boolean isScopedIpv6(String address) {
+  private static boolean isScopedIpv6(@NonNull String address) {
     String literal = address;
     if (address.startsWith("[") && address.endsWith("]")) {
       literal = address.substring(1, address.length() - 1);
@@ -48,7 +49,7 @@ public final class ClientRouteAddressValidator {
     return ip.indexOf(':') >= 0 && InetAddresses.isInetAddress(ip);
   }
 
-  public static void validate(String address, String name) {
+  public static void validate(@NonNull String address, @NonNull String name) {
     if (address.trim().isEmpty()) {
       throw new IllegalArgumentException(name + " must not be empty or blank when non-null");
     }
@@ -66,7 +67,7 @@ public final class ClientRouteAddressValidator {
     }
   }
 
-  private static boolean containsPort(String address) {
+  private static boolean containsPort(@NonNull String address) {
     if (address.startsWith("[")) {
       int closeBracket = address.indexOf(']');
       return closeBracket > 0
