@@ -60,7 +60,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
@@ -2480,8 +2479,6 @@ public class ClientRoutesTopologyMonitorTest {
     final AtomicInteger unregisterCalls = new AtomicInteger();
     /** Unregistrations that removed a listener, i.e. were passed the key register() returned. */
     final AtomicInteger removals = new AtomicInteger();
-    /** The key passed to each unregister() call, in order, so tests can compare them. */
-    final List<Object> unregisteredKeys = new CopyOnWriteArrayList<>();
 
     volatile Runnable onRegister;
     volatile Consumer<?> lastListener;
@@ -2504,7 +2501,6 @@ public class ClientRoutesTopologyMonitorTest {
     @Override
     public <EventT> boolean unregister(Object key, Class<EventT> eventClass) {
       unregisterCalls.incrementAndGet();
-      unregisteredKeys.add(key);
       boolean removed = super.unregister(key, eventClass);
       if (removed) {
         removals.incrementAndGet();
@@ -2633,11 +2629,7 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   @Test
-  public void should_unregister_again_with_the_same_stale_key_when_closed_twice() throws Exception {
-    // Pins today's behavior: clientRoutesUpdateKey is never cleared after the first
-    // unregister(), so a second closeAsync() call unregisters again with the same stale key.
-    // Harmless because EventBus.unregister() on an absent key just returns false.
-    // See https://github.com/scylladb/java-driver/issues/1095.
+  public void should_unregister_listener_only_once_when_closed_twice() throws Exception {
     CountingEventBus bus = new CountingEventBus();
     TestableClientRoutesTopologyMonitor closingHandler = handlerOn(bus);
     when(controlConnection.channel()).thenReturn(Mockito.mock(DriverChannel.class));
@@ -2646,14 +2638,11 @@ public class ClientRoutesTopologyMonitorTest {
     closingHandler.init().toCompletableFuture().get(5, TimeUnit.SECONDS);
 
     closingHandler.closeAsync();
+    assertThat(bus.removals.get()).isEqualTo(1);
+
     closingHandler.closeAsync();
 
-    assertThat(bus.unregisterCalls.get()).isEqualTo(2);
-    assertThat(bus.unregisteredKeys).hasSize(2);
-    // Same stale key both times: the field is never reset to null after the first unregister()
-    assertThat(bus.unregisteredKeys.get(0)).isSameAs(bus.unregisteredKeys.get(1));
-    // Only the first call actually finds and removes the listener
-    assertThat(bus.removals.get()).isEqualTo(1);
+    assertThat(bus.unregisterCalls.get()).isEqualTo(1);
   }
 
   // ---- consecutive empty results ------------------------------------------
