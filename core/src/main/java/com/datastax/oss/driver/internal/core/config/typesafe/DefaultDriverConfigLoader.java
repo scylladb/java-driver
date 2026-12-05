@@ -300,6 +300,9 @@ public class DefaultDriverConfigLoader implements DriverConfigLoader {
 
     private void schedulePeriodicReload() {
       assert adminExecutor.inEventLoop();
+      if (!supportsReloading) {
+        return;
+      }
       // Cancel any previously running task
       if (periodicTaskHandle != null) {
         periodicTaskHandle.cancel(false);
