@@ -93,13 +93,12 @@ public class QueryOptionsUnitTest {
   }
 
   @Test(groups = "unit")
-  public void should_ignore_three_scylla_options_in_equals_and_hashCode() {
-    // Pins current behaviour (#1177): equals/hashCode omit three Scylla-added fields.
-    assertIgnored(
+  public void should_consider_three_scylla_options_in_equals_and_hashCode() {
+    assertConsidered(
         new QueryOptions()
             .setSkipCQL4MetadataResolveMethod(CQL4SkipMetadataResolveMethod.DISABLED));
-    assertIgnored(new QueryOptions().setAddOriginalContactsToReconnectionPlan(true));
-    assertIgnored(new QueryOptions().setConsiderZeroTokenNodesValidPeers(true));
+    assertConsidered(new QueryOptions().setAddOriginalContactsToReconnectionPlan(true));
+    assertConsidered(new QueryOptions().setConsiderZeroTokenNodesValidPeers(true));
   }
 
   @Test(groups = "unit")
@@ -319,9 +318,10 @@ public class QueryOptionsUnitTest {
     assertThat(defaults).isNotEqualTo(changed);
   }
 
-  private static void assertIgnored(QueryOptions changed) {
+  private static void assertConsidered(QueryOptions changed) {
     QueryOptions defaults = new QueryOptions();
-    assertThat(changed).isEqualTo(defaults);
-    assertThat(changed.hashCode()).isEqualTo(defaults.hashCode());
+    assertThat(changed).isNotEqualTo(defaults);
+    assertThat(defaults).isNotEqualTo(changed);
+    assertThat(changed.hashCode()).isNotEqualTo(defaults.hashCode());
   }
 }

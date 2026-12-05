@@ -642,7 +642,11 @@ public class QueryOptions {
             && this.reprepareOnUp == other.reprepareOnUp
             && this.prepareOnAllHosts == other.prepareOnAllHosts
             && this.loadBalancingLwtRequestRoutingMethod
-                == other.loadBalancingLwtRequestRoutingMethod)
+                == other.loadBalancingLwtRequestRoutingMethod
+            && this.skipCQL4MetadataResolveMethod == other.skipCQL4MetadataResolveMethod
+            && this.addOriginalContactsToReconnectionPlan
+                == other.addOriginalContactsToReconnectionPlan
+            && this.considerZeroTokenNodesValidPeers == other.considerZeroTokenNodesValidPeers)
         && this.schemaQueriesPaged == other.schemaQueriesPaged;
   }
 
@@ -663,6 +667,9 @@ public class QueryOptions {
         reprepareOnUp,
         prepareOnAllHosts,
         loadBalancingLwtRequestRoutingMethod,
+        skipCQL4MetadataResolveMethod,
+        addOriginalContactsToReconnectionPlan,
+        considerZeroTokenNodesValidPeers,
         schemaQueriesPaged);
   }
 
