@@ -28,6 +28,7 @@ import com.datastax.oss.driver.internal.core.context.InternalDriverContext;
 import com.datastax.oss.driver.internal.core.context.NettyOptions;
 import io.netty.channel.DefaultEventLoop;
 import io.netty.channel.EventLoopGroup;
+import io.netty.util.concurrent.DefaultThreadFactory;
 import io.netty.util.concurrent.ScheduledFuture;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -120,10 +121,12 @@ public class ConfigReloadBenchmark {
                 : String.format("%.3f", supplierNanos.get() / 1_000_000.0));
       }
     } finally {
-      loader.close();
-      executor.submit(() -> {}).get(1, TimeUnit.MINUTES);
-      stringLoader.close();
-      executor.shutdownGracefully(0, 1, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+      try {
+        loader.close();
+        stringLoader.close();
+      } finally {
+        executor.shutdownGracefully(0, 1, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+      }
     }
   }
 
@@ -132,7 +135,8 @@ public class ConfigReloadBenchmark {
     private int scheduled;
 
     private CapturingEventLoop(EventLoopGroup group) {
-      super(group);
+      // A timed-out batch must not keep the standalone JVM alive.
+      super(group, new DefaultThreadFactory(ConfigReloadBenchmark.class, true));
     }
 
     @Override
