@@ -33,6 +33,7 @@ import static org.mockito.Matchers.anyBoolean;
 import static org.mockito.Matchers.anyInt;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
@@ -82,6 +83,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -92,6 +94,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 import org.scassandra.Scassandra;
 import org.scassandra.cql.PrimitiveType;
 import org.scassandra.http.client.PrimingRequest;
@@ -480,6 +484,67 @@ public class HostConnectionPoolTest extends ScassandraTestBase.PerClassCluster {
       assertThat(connection.isDefunct()).isFalse();
       assertThat(connection.isClosed()).isFalse();
     } finally {
+      cluster.close();
+    }
+  }
+
+  /**
+   * Ensures that an extra connection whose keyspace setup times out is closed and not left open
+   * outside the pool.
+   *
+   * @jira_ticket https://github.com/scylladb/java-driver/issues/1037
+   * @test_category connection:connection_pool
+   */
+  @Test(groups = "short")
+  public void should_close_extra_connection_when_its_keyspace_setup_times_out() throws Exception {
+    Cluster cluster = createClusterBuilder().build();
+    List<MockRequest> allRequests = newArrayList();
+    try {
+      HostConnectionPool pool = createPool(cluster, 1, 2);
+      primingClient.prime(PrimingRequest.queryBuilder().withQuery("USE \"newkeyspace\""));
+      pool.manager.poolsState.setKeyspace("newkeyspace");
+
+      final AtomicReference<Connection> extra = new AtomicReference<Connection>();
+      Connection.Factory factory = spy(cluster.manager.connectionFactory);
+      cluster.manager.connectionFactory = factory;
+      doAnswer(
+              new Answer<Connection>() {
+                @Override
+                public Connection answer(InvocationOnMock invocation) throws Throwable {
+                  Connection connection = spy((Connection) invocation.callRealMethod());
+                  doReturn(
+                          Futures.<Connection>immediateFailedFuture(
+                              new OperationTimedOutException(connection.endPoint)))
+                      .when(connection)
+                      .setKeyspaceAsync("newkeyspace");
+                  extra.set(connection);
+                  return connection;
+                }
+              })
+          .when(factory)
+          .open(any(HostConnectionPool.class), anyInt(), anyInt());
+
+      // Reaching the threshold triggers the creation of an extra connection
+      List<MockRequest> requests = MockRequest.sendMany(NEW_CONNECTION_THRESHOLD, pool);
+      allRequests.addAll(requests);
+      allRequests.add(MockRequest.send(pool));
+
+      verify(factory, timeout(5000).times(1))
+          .open(any(HostConnectionPool.class), anyInt(), anyInt());
+      check()
+          .that(
+              new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                  return extra.get() != null && extra.get().isClosed();
+                }
+              })
+          .before(5, SECONDS)
+          .becomesTrue();
+      assertThat(extra.get().isDefunct()).isFalse();
+      assertPoolSize(pool, 1);
+    } finally {
+      MockRequest.completeAll(allRequests);
       cluster.close();
     }
   }

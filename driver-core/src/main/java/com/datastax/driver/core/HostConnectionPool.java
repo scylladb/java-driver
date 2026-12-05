@@ -839,7 +839,14 @@ class HostConnectionPool implements Connection.Owner {
               shardId);
           newConnection = manager.connectionFactory().open(this, effectiveShardId, serverPort);
           if (newConnection.shardId() == shardId) {
-            newConnection.setKeyspace(manager.poolsState.keyspace);
+            try {
+              newConnection.setKeyspace(manager.poolsState.keyspace);
+            } catch (ConnectionException e) {
+              // The connection is not in the pool yet: close it here, or nothing will. A keyspace
+              // timeout does not defunct (and so close) the connection.
+              newConnection.closeAsync();
+              throw e;
+            }
           } else {
             newConnection = sharedState.addConnectionToClose(shardId, newConnection);
             if (newConnection == null) {
