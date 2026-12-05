@@ -39,6 +39,7 @@ public class ConfigReloadBenchmark {
   public static void main(String[] args) throws Exception {
     int ticks = args.length == 0 ? 100 : Integer.parseInt(args[0]);
     int profiles = args.length < 2 ? 100 : Integer.parseInt(args[1]);
+    int samples = args.length < 3 ? 2 : Integer.parseInt(args[2]);
     StringBuilder contents = new StringBuilder();
     for (int i = 0; i < profiles; i++) {
       contents
@@ -48,8 +49,13 @@ public class ConfigReloadBenchmark {
     }
     // Warm the same production parsing, fallback merging, resolution and comparison path.
     measure(contents.toString(), true, 20, false);
-    measure(contents.toString(), false, ticks, true);
-    measure(contents.toString(), true, ticks, true);
+    for (int sample = 0; sample < samples; sample++) {
+      boolean enabledFirst = sample % 2 != 0;
+      System.out.printf(
+          "sample=%d order=%s%n", sample, enabledFirst ? "enabled,disabled" : "disabled,enabled");
+      measure(contents.toString(), enabledFirst, ticks, true);
+      measure(contents.toString(), !enabledFirst, ticks, true);
+    }
   }
 
   private static void measure(String contents, boolean reloadable, int ticks, boolean print)
@@ -86,7 +92,7 @@ public class ConfigReloadBenchmark {
             reloadable);
     try {
       loader.onDriverInit(context);
-      executor.submit(() -> {}).sync();
+      executor.submit(() -> {}).get(1, TimeUnit.MINUTES);
       int initialCalls = calls.get();
       calls.set(0);
       supplierNanos.set(0);
@@ -98,7 +104,7 @@ public class ConfigReloadBenchmark {
                     executor.callback.run();
                   }
                 })
-            .sync();
+            .get(1, TimeUnit.MINUTES);
       }
       if (print) {
         System.out.printf(
@@ -115,9 +121,9 @@ public class ConfigReloadBenchmark {
       }
     } finally {
       loader.close();
-      executor.submit(() -> {}).sync();
+      executor.submit(() -> {}).get(1, TimeUnit.MINUTES);
       stringLoader.close();
-      executor.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+      executor.shutdownGracefully(0, 1, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
     }
   }
 
