@@ -176,6 +176,8 @@ public class RateLimitingRequestThrottler implements RequestThrottler {
     }
   }
 
+  // CqlRequestHandler may skip completion signals for admitted instances of this exact class.
+  // Keep that optimization in sync if active-request bookkeeping is added below.
   @Override
   public void signalSuccess(@NonNull Throttled request) {
     // nothing to do
