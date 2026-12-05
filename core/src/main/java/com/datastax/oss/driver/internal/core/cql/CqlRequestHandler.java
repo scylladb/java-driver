@@ -976,7 +976,7 @@ public class CqlRequestHandler implements Throttled {
       NodeMetricUpdater nodeMetricUpdater = ((DefaultNode) node).getMetricUpdater();
       if (nodeMetricUpdater.isEnabled(DefaultNodeMetric.CQL_MESSAGES, executionProfile.getName())) {
         nodeResponseTimeNanos = System.nanoTime();
-        long nodeLatency = System.nanoTime() - nodeStartTimeNanos;
+        long nodeLatency = nodeResponseTimeNanos - nodeStartTimeNanos;
         nodeMetricUpdater.updateTimer(
             DefaultNodeMetric.CQL_MESSAGES,
             executionProfile.getName(),
