@@ -76,6 +76,31 @@ public class ListCodec<ElementT> implements TypeCodec<List<ElementT>> {
     if (value == null) {
       return null;
     } else {
+      if (elementCodec.getClass() == IntCodec.class) {
+        // Built-in integers can be written directly, without intermediate element buffers.
+        int size = value.size();
+        long toAllocate = 4L + 8L * size;
+        if (toAllocate <= Integer.MAX_VALUE) {
+          ByteBuffer result = ByteBuffer.allocate((int) toAllocate);
+          result.putInt(size);
+          for (ElementT element : value) {
+            if (element == null) {
+              throw new NullPointerException("Collection elements cannot be null");
+            }
+            try {
+              result.putInt(4);
+              result.putInt((Integer) element);
+            } catch (ClassCastException e) {
+              throw new IllegalArgumentException("Invalid type for element: " + element.getClass());
+            }
+          }
+          if (result.hasRemaining()) {
+            throw new NullPointerException("Collection size changed during encoding");
+          }
+          result.flip();
+          return result;
+        }
+      }
       int i = 0;
       ByteBuffer[] encodedElements = new ByteBuffer[value.size()];
       int toAllocate = 4; // initialize with number of elements
