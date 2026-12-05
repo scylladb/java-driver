@@ -45,6 +45,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
@@ -84,6 +85,13 @@ public class DefaultDriverConfigLoaderTest {
         .thenReturn(Duration.ofSeconds(12));
 
     configSource = new AtomicReference<>("int1 = 42");
+  }
+
+  @After
+  public void teardown() throws Exception {
+    if (adminExecutor != null) {
+      adminExecutor.shutdownGracefully(0, 1, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+    }
   }
 
   @Test
