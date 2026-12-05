@@ -451,6 +451,40 @@ public class HostConnectionPoolTest extends ScassandraTestBase.PerClassCluster {
   }
 
   /**
+   * Ensures that a timeout while setting the keyspace synchronously is reported to the caller but
+   * does not defunct the connection: a slow response does not mean the connection is broken.
+   *
+   * @jira_ticket https://github.com/scylladb/java-driver/issues/1037
+   * @test_category connection:connection_pool
+   */
+  @Test(groups = "short")
+  public void should_not_defunct_connection_when_set_keyspace_times_out() throws Exception {
+    Cluster cluster = createClusterBuilder().build();
+    try {
+      HostConnectionPool pool = createPool(cluster, 1, 1);
+      Connection connection = spy(pool.connections[0].get(0));
+
+      doReturn(
+              Futures.<Connection>immediateFailedFuture(
+                  new OperationTimedOutException(pool.host.getEndPoint())))
+          .when(connection)
+          .setKeyspaceAsync("newkeyspace");
+
+      try {
+        connection.setKeyspace("newkeyspace");
+        fail("Should have failed to set the keyspace");
+      } catch (ConnectionException e) {
+        assertThat(e).isNotInstanceOf(OperationTimedOutException.class);
+        assertThat(e.getMessage()).contains("Timeout while setting keyspace");
+      }
+      assertThat(connection.isDefunct()).isFalse();
+      assertThat(connection.isClosed()).isFalse();
+    } finally {
+      cluster.close();
+    }
+  }
+
+  /**
    * Ensures that if keyspace setup fails while borrowing a connection, the borrow future fails and
    * pool accounting is restored.
    *
