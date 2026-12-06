@@ -21,7 +21,10 @@ import com.datastax.oss.driver.api.querybuilder.QueryBuilder;
 import com.datastax.oss.driver.api.querybuilder.select.Select;
 import com.datastax.oss.driver.api.querybuilder.select.SelectFrom;
 import com.datastax.oss.driver.internal.mapper.processor.MethodGenerator;
+import com.squareup.javapoet.CodeBlock;
 import com.squareup.javapoet.MethodSpec;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import javax.lang.model.element.Modifier;
 
@@ -49,8 +52,12 @@ public class EntityHelperSelectStartMethodGenerator implements MethodGenerator {
                 QueryBuilder.class)
             .addCode("$[return selectFrom");
 
+    List<CodeBlock> columnNames = new ArrayList<>();
     for (PropertyDefinition property : entityDefinition.getAllColumns()) {
-      selectStartBuilder.addCode("\n.column($L)", property.getSelector());
+      columnNames.add(property.getSelector());
+    }
+    if (!columnNames.isEmpty()) {
+      selectStartBuilder.addCode("\n.columns($L)", CodeBlock.join(columnNames, ", "));
     }
     for (PropertyDefinition property : entityDefinition.getComputedValues()) {
       selectStartBuilder.addCode(
