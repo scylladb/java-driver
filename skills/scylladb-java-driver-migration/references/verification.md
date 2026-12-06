@@ -87,8 +87,8 @@ for (Node node : session.getMetadata().getNodes().values()) {
 }
 ```
 
-- Against the `--smp 2` container, expect `shards=2` and at least 2 connections, plus the control
-  connection.
+- A node started with N shards should show `shards=N` and at least N connections, plus the control
+  connection: `shards=2` for the `--smp 2` container above.
 - Shard-aware routing needs a routing key on each request. A bound statement from a prepared
   statement computes one from its partition key; a `SimpleStatement` or a
   `session.execute(String, ...)` call has none, so the driver cannot pick a replica or shard for it.

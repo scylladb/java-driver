@@ -60,9 +60,11 @@ After porting, search the code for setter and batch `add` calls used as statemen
 before consuming the rows: after `rs.one()` on a single-row LWT result it throws
 `IllegalStateException`.
 
-Prepared statements are cached on the client in 4.x: calling `session.prepare(q)` twice returns the
-same instance. 3.x code that kept its own `ConcurrentHashMap<String, PreparedStatement>` still
-works; do not remove it during the migration.
+4.x caches prepared statements on the client, but as of 4.19.4.0 it holds the entries weakly. An
+entry can be dropped even while the application still uses its `PreparedStatement`; the next
+`session.prepare(q)` then prepares the query on the server again and returns a new instance. 3.x
+code that kept its own `ConcurrentHashMap<String, PreparedStatement>` still works and avoids that
+round trip; do not remove it during the migration.
 
 ## Async Execution
 
@@ -110,6 +112,7 @@ private CompletionStage<Void> processPages(AsyncResultSet rs) {
 | --- | --- |
 | `NoHostAvailableException`, `getErrors()` | `AllNodesFailedException`, `getAllErrors()` (a `Map<Node, List<Throwable>>`). `NoNodeAvailableException` is the subclass thrown when no node could be tried. |
 | `OperationTimedOutException` (client-side) | `DriverTimeoutException` |
+| `BusyPoolException` | No equivalent: 4.x has no per-node request queue. When a node has no connection free for the request, the driver records `NodeUnavailableException` for that node and tries the next one; when no node can take it, the request fails with `AllNodesFailedException`. See [Connection Pool](session-and-configuration.md#connection-pool). |
 | `ReadTimeoutException`, `WriteTimeoutException`, `UnavailableException`, `InvalidQueryException`, `SyntaxError`, `OverloadedException` | Same names in `com.datastax.oss.driver.api.core.servererrors` |
 | `AuthenticationException` | `com.datastax.oss.driver.api.core.auth.AuthenticationException`, no longer a `DriverException`. At startup `build()` throws `AllNodesFailedException` with it in `getAllErrors()`, where 3.x `connect()` threw it directly. |
 | `DriverException` | `com.datastax.oss.driver.api.core.DriverException` |
@@ -131,3 +134,8 @@ Statement s3 = QueryBuilder.select().all().from("users").where(QueryBuilder.eq("
 import static com.datastax.oss.driver.api.querybuilder.QueryBuilder.*;
 SimpleStatement s4 = selectFrom("users").all().whereColumn("id").isEqualTo(bindMarker()).build(id);
 ```
+
+If the code builds only fixed queries, from constant names and bind markers, you can write them as
+CQL strings instead, prepare them, and skip `java-driver-query-builder`. Write each name the way the
+3.x builder did: unquoted if it is a plain word (letters, digits, and underscores), which CQL
+lowercases, and in double quotes otherwise.

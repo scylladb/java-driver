@@ -81,7 +81,7 @@ rebuild.
 | `withReconnectionPolicy(new ExponentialReconnectionPolicy(b, m))` | `advanced.reconnection-policy.base-delay`, `max-delay` |
 | `withSpeculativeExecutionPolicy(new ConstantSpeculativeExecutionPolicy(d, n))` | `advanced.speculative-execution-policy` with `class = ConstantSpeculativeExecutionPolicy`, `delay = d`, `max-executions = n + 1` |
 | `withCompression(LZ4)` | `advanced.protocol.compression = lz4`, and add `at.yawk.lz4:lz4-java` at the version in the driver's parent POM (1.12.1 for 4.19.4.0) |
-| `withAddressTranslator(t)` | `withAddressTranslator(t)` is gone; use `advanced.address-translator.class` |
+| `withAddressTranslator(t)` | `withAddressTranslator(t)` is gone; use `advanced.address-translator.class`. For 3.x `EC2MultiRegionAddressTranslator`, set `class = Ec2MultiRegionAddressTranslator`. |
 | `withoutAdvancedShardAwareness()` | `advanced.connection.advanced-shard-awareness.enabled = false` |
 | `withLocalPortRange(low, high)` | `advanced.connection.advanced-shard-awareness.port-low`, `port-high` |
 | `withClusterName(name)` | `basic.session-name` |
@@ -130,3 +130,18 @@ node, counts queued time against `basic.request.timeout`, and fails with
 `session.getMetadata()` returns an immutable snapshot. Code that kept a 3.x `Metadata` reference and
 expected it to update must call `getMetadata()` again. See
 [Metadata](https://java-driver.docs.scylladb.com/stable/upgrade_guide/from_3x/index.md#metadata).
+
+By default 4.x leaves the `system` keyspace and every `system_*` keyspace out of the schema metadata
+(`advanced.metadata.schema.refreshed-keyspaces`); 3.x included them. A ported
+`getKeyspace("system_distributed")` compiles and then finds an empty `Optional` at runtime. Query
+the schema tables instead, for example
+`SELECT table_name FROM system_schema.tables WHERE keyspace_name = 'system_distributed'`.
+
+These 3.x metadata methods have no 4.x method of the same name:
+
+| 3.x | 4.x |
+| --- | --- |
+| `keyspace.usesTablets()` | `keyspace.isUsingTablets()` |
+| `Metadata.quoteIfNecessary(id)` | `CqlIdentifier.fromInternal(id).asCql(true)` |
+| `table.getOptions().isScyllaCDC()` | No method. Read the raw extensions, `(Map<String, ByteBuffer>) table.getOptions().get(CqlIdentifier.fromInternal("extensions"))`, and check that the map is not `null` and contains the key `cdc`, as 3.x did. A `cdc` entry directly in `getOptions()` is the Cassandra CDC flag that 3.x `isCDC()` returned, not ScyllaDB CDC. |
+| `getScyllaCDCOptions()`, `getScyllaEncryptionOptions()` | No method. The `cdc` or `scylla_encryption_options` value in the extensions map above is a serialized string map; port the 3.x `MapExtensionReader` class to decode it. |
