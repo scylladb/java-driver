@@ -44,6 +44,7 @@ import com.datastax.oss.driver.internal.core.control.ControlConnection;
 import com.datastax.oss.driver.internal.core.util.concurrent.CompletableFutures;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -52,11 +53,14 @@ import java.nio.charset.MalformedInputException;
 import java.time.Duration;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -2396,6 +2400,70 @@ public class ClientRoutesTopologyMonitorTest {
     assertThat(handler.getRoutes()).containsOnlyKeys(queriedHostId, untouchedHostId);
     assertThat(handler.getCarryOverCounts()).containsEntry(queriedHostId, 1);
     assertThat(handler.getCarryOverCounts()).doesNotContainKey(untouchedHostId);
+  }
+
+  @Test
+  public void should_reconcile_targeted_history_with_rebuilt_and_removed_routes() throws Exception {
+    UUID queriedHost = new UUID(0, 1);
+    UUID preservedHost = new UUID(0, 2);
+    UUID rebuiltHost = new UUID(0, 3);
+    UUID evictedHost = new UUID(0, 4);
+    UUID untrackedHost = new UUID(0, 5);
+    UUID absentQueriedHost = new UUID(0, 6);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    for (UUID host : Arrays.asList(queriedHost, preservedHost, rebuiltHost, evictedHost)) {
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    recordCarryOvers(installed, Collections.emptyMap(), null);
+    Map<UUID, Integer> snapshot = handler.getCarryOverCounts();
+    installed.remove(evictedHost);
+    installed.put(untrackedHost, new ClientRouteRecord(untrackedHost, "127.0.0.1", 9042));
+
+    recordCarryOvers(
+        installed,
+        Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)),
+        new HashSet<>(Arrays.asList(queriedHost, absentQueriedHost)));
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 2)
+        .containsEntry(preservedHost, 1);
+    assertThat(snapshot).hasSize(4).containsEntry(queriedHost, 1);
+    assertThatThrownBy(() -> handler.getCarryOverCounts().put(untrackedHost, 1))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(loggedAt(Level.ERROR)).isEmpty();
+  }
+
+  @Test
+  public void should_count_all_unconfirmed_installed_routes_on_a_full_refresh() throws Exception {
+    UUID trackedHost = new UUID(0, 1);
+    UUID newlyInstalledHost = new UUID(0, 2);
+    UUID rebuiltHost = new UUID(0, 3);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    installed.put(trackedHost, new ClientRouteRecord(trackedHost, "127.0.0.1", 9042));
+    recordCarryOvers(installed, Collections.emptyMap(), null);
+    installed.put(newlyInstalledHost, new ClientRouteRecord(newlyInstalledHost, "127.0.0.2", 9042));
+    installed.put(rebuiltHost, new ClientRouteRecord(rebuiltHost, "127.0.0.3", 9042));
+
+    recordCarryOvers(
+        installed, Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)), null);
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(trackedHost, 2)
+        .containsEntry(newlyInstalledHost, 1);
+  }
+
+  private void recordCarryOvers(
+      Map<UUID, ClientRouteRecord> installed,
+      Map<UUID, ClientRouteRecord> rebuilt,
+      Set<UUID> queried)
+      throws Exception {
+    Method method =
+        ClientRoutesTopologyMonitor.class.getDeclaredMethod(
+            "recordCarryOvers", Map.class, Map.class, Set.class);
+    method.setAccessible(true);
+    method.invoke(handler, installed, rebuilt, queried);
   }
 
   @Test

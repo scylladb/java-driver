@@ -884,8 +884,14 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     Map<UUID, Integer> previous = carryOverCounts.get();
     Map<UUID, Integer> current = new HashMap<>();
     List<UUID> unconfirmed = new ArrayList<>();
-    for (UUID hostId : installedRoutes.keySet()) {
-      if (newRoutes.containsKey(hostId)) {
+    Set<UUID> relevantHostIds = installedRoutes.keySet();
+    if (queriedHostIds != null) {
+      relevantHostIds = new HashSet<>(queriedHostIds);
+      relevantHostIds.addAll(previous.keySet());
+    }
+    for (UUID hostId : relevantHostIds) {
+      if ((queriedHostIds != null && !installedRoutes.containsKey(hostId))
+          || newRoutes.containsKey(hostId)) {
         continue;
       }
       if (queriedHostIds != null && !queriedHostIds.contains(hostId)) {
