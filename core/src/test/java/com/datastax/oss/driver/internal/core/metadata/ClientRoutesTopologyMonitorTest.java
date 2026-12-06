@@ -44,6 +44,7 @@ import com.datastax.oss.driver.internal.core.control.ControlConnection;
 import com.datastax.oss.driver.internal.core.util.concurrent.CompletableFutures;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -633,6 +634,184 @@ public class ClientRoutesTopologyMonitorTest {
         .thenReturn(CompletableFuture.completedFuture(null));
     h.init();
     return h;
+  }
+
+  @SuppressWarnings("unchecked")
+  private AtomicReference<Object> spyRefreshSlot(ClientRoutesTopologyMonitor monitor)
+      throws Exception {
+    Field field = ClientRoutesTopologyMonitor.class.getDeclaredField("inFlightRefresh");
+    field.setAccessible(true);
+    AtomicReference<Object> slot = Mockito.spy((AtomicReference<Object>) field.get(monitor));
+    field.set(monitor, slot);
+    return slot;
+  }
+
+  @Test
+  public void should_retry_released_slot_without_sleeping_on_caller() throws Exception {
+    CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
+    AdminResult empty = AdminResultTestHelper.mockResult();
+    TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
+    CompletableFuture<Void> returned = new CompletableFuture<>();
+    CountDownLatch release = new CountDownLatch(1);
+    CompletableFuture<Void> released = new CompletableFuture<>();
+    Thread completer =
+        new Thread(
+            () -> {
+              try {
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+                delayed.complete(empty);
+                released.complete(null);
+              } catch (Throwable error) {
+                released.completeExceptionally(error);
+              }
+            },
+            "client-routes-completer");
+    Thread caller =
+        new Thread(
+            () -> {
+              try {
+                h.refresh().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                returned.complete(null);
+              } catch (Throwable error) {
+                returned.completeExceptionally(error);
+              }
+            },
+            "client-routes-caller");
+    try {
+      h.refresh();
+      int queries = h.capturedQueries.size();
+      AtomicReference<Object> slot = spyRefreshSlot(h);
+      AtomicBoolean releaseOnce = new AtomicBoolean(true);
+      Mockito.doAnswer(
+              invocation -> {
+                boolean acquired = (Boolean) invocation.callRealMethod();
+                if (!acquired && releaseOnce.compareAndSet(true, false)) {
+                  // Complete on another thread after the real failed CAS, before the slot read.
+                  release.countDown();
+                  released.get(5, TimeUnit.SECONDS);
+                }
+                return acquired;
+              })
+          .when(slot)
+          .compareAndSet(Mockito.isNull(), Mockito.any());
+      completer.start();
+      caller.start();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (!returned.isDone() && System.nanoTime() < deadline) {
+        for (StackTraceElement frame : caller.getStackTrace()) {
+          assertThat(
+                  frame.getClassName().equals("java.lang.Thread")
+                      && frame.getMethodName().equals("sleep"))
+              .as("refresh caller must not sleep after observing a released slot")
+              .isFalse();
+        }
+        Thread.yield();
+      }
+      returned.get(5, TimeUnit.SECONDS);
+      caller.join(5000);
+      completer.join(5000);
+      assertThat(caller.isAlive()).isFalse();
+      assertThat(completer.isAlive()).isFalse();
+      assertThat(releaseOnce).isFalse();
+      assertThat(h.capturedQueries).hasSize(queries + 1);
+      assertThat(h.maxActiveQueries.get()).isEqualTo(1);
+      assertThat(h.activeQueries.get()).isZero();
+    } finally {
+      release.countDown();
+      caller.interrupt();
+      completer.interrupt();
+      caller.join(5000);
+      completer.join(5000);
+      h.close();
+      assertThat(caller.isAlive()).isFalse();
+      assertThat(completer.isAlive()).isFalse();
+    }
+  }
+
+  @Test
+  public void should_abandon_released_slot_retry_without_clearing_interrupt() throws Exception {
+    initHandler();
+    AtomicReference<Object> slot = spyRefreshSlot(handler);
+    Mockito.doReturn(false).when(slot).compareAndSet(Mockito.isNull(), Mockito.any());
+    int queries = handler.capturedQueries.size();
+    try {
+      Thread.currentThread().interrupt();
+      assertThat(handler.refresh().toCompletableFuture()).isCompleted();
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+      assertThat(handler.capturedQueries).hasSize(queries);
+      Mockito.verify(slot).compareAndSet(Mockito.isNull(), Mockito.any());
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  @Test
+  public void should_bound_released_slot_retries_and_leave_monitor_usable() throws Exception {
+    initHandler();
+    AtomicReference<Object> slot = spyRefreshSlot(handler);
+    Mockito.doReturn(false).when(slot).compareAndSet(Mockito.isNull(), Mockito.any());
+    int queries = handler.capturedQueries.size();
+    assertThat(handler.refresh().toCompletableFuture()).isCompleted();
+    assertThat(handler.capturedQueries).hasSize(queries);
+    Mockito.verify(slot, Mockito.times(30)).compareAndSet(Mockito.isNull(), Mockito.any());
+    assertThat(loggedAt(Level.WARN))
+        .anyMatch(message -> message.contains("CAS contention after 30 attempts"));
+    Mockito.doCallRealMethod().when(slot).compareAndSet(Mockito.isNull(), Mockito.any());
+    handler.refresh().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertThat(handler.capturedQueries).hasSize(queries + 1);
+  }
+
+  @Test
+  public void should_coalesce_occupied_slot_even_when_caller_is_interrupted() throws Exception {
+    CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
+    AdminResult empty = AdminResultTestHelper.mockResult();
+    TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
+    try {
+      h.refresh();
+      int queries = h.capturedQueries.size();
+      Thread.currentThread().interrupt();
+      CompletionStage<Void> queued = h.refresh();
+      assertThat(Thread.currentThread().isInterrupted()).isTrue();
+      assertThat(queued.toCompletableFuture()).isNotDone();
+      assertThat(h.capturedQueries).hasSize(queries);
+      Thread.interrupted();
+      delayed.complete(empty);
+      queued.toCompletableFuture().get(5, TimeUnit.SECONDS);
+      assertThat(h.capturedQueries).hasSize(queries + 1);
+      assertThat(h.maxActiveQueries.get()).isEqualTo(1);
+    } finally {
+      Thread.interrupted();
+      delayed.complete(empty);
+      h.close();
+    }
+  }
+
+  @Test
+  public void should_return_current_refresh_after_exhausting_released_slot_retries()
+      throws Exception {
+    CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
+    AdminResult empty = AdminResultTestHelper.mockResult();
+    TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
+    try {
+      h.refresh();
+      AtomicReference<Object> slot = spyRefreshSlot(h);
+      AtomicInteger reads = new AtomicInteger();
+      Mockito.doReturn(false).when(slot).compareAndSet(Mockito.isNull(), Mockito.any());
+      Mockito.doAnswer(
+              invocation -> reads.incrementAndGet() <= 30 ? null : invocation.callRealMethod())
+          .when(slot)
+          .get();
+      CompletionStage<Void> observed = h.refresh();
+      assertThat(observed.toCompletableFuture()).isNotDone();
+      Mockito.verify(slot, Mockito.times(30)).compareAndSet(Mockito.isNull(), Mockito.any());
+      Mockito.reset(slot);
+      delayed.complete(empty);
+      observed.toCompletableFuture().get(5, TimeUnit.SECONDS);
+      assertThat(h.maxActiveQueries.get()).isEqualTo(1);
+    } finally {
+      delayed.complete(empty);
+      h.close();
+    }
   }
 
   @Test
