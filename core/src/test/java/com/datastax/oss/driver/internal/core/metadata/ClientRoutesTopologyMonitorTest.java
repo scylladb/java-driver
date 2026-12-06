@@ -53,8 +53,10 @@ import java.nio.charset.MalformedInputException;
 import java.time.Duration;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -2584,6 +2586,125 @@ public class ClientRoutesTopologyMonitorTest {
     assertThat(handler.getRoutes()).containsOnlyKeys(queriedHostId, untouchedHostId);
     assertThat(handler.getCarryOverCounts()).containsEntry(queriedHostId, 1);
     assertThat(handler.getCarryOverCounts()).doesNotContainKey(untouchedHostId);
+  }
+
+  @Test
+  public void should_reconcile_targeted_history_with_rebuilt_and_removed_routes() throws Exception {
+    UUID queriedHost = new UUID(0, 1);
+    UUID preservedHost = new UUID(0, 2);
+    UUID rebuiltHost = new UUID(0, 3);
+    UUID evictedHost = new UUID(0, 4);
+    UUID untrackedHost = new UUID(0, 5);
+    UUID absentQueriedHost = new UUID(0, 6);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    for (UUID host : Arrays.asList(queriedHost, preservedHost, rebuiltHost, evictedHost)) {
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    Map<UUID, Integer> snapshot = handler.getCarryOverCounts();
+    installed.remove(evictedHost);
+    installed.put(untrackedHost, new ClientRouteRecord(untrackedHost, "127.0.0.1", 9042));
+    for (int i = 10; i < 20; i++) {
+      UUID host = new UUID(0, i);
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+
+    handler.recordCarryOvers(
+        installed,
+        Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)),
+        new HashSet<>(Arrays.asList(queriedHost, absentQueriedHost)));
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 2)
+        .containsEntry(preservedHost, 1);
+    assertThat(snapshot).hasSize(4).containsEntry(queriedHost, 1);
+    assertThatThrownBy(() -> handler.getCarryOverCounts().put(untrackedHost, 1))
+        .isInstanceOf(UnsupportedOperationException.class);
+    assertThat(loggedAt(Level.ERROR)).isEmpty();
+  }
+
+  @Test
+  public void should_preserve_history_semantics_when_targeted_candidates_are_dense()
+      throws Exception {
+    UUID queriedHost = new UUID(0, 1);
+    UUID preservedHost = new UUID(0, 2);
+    UUID evictedHost = new UUID(0, 3);
+    UUID rebuiltHost = new UUID(0, 4);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    for (UUID host : Arrays.asList(queriedHost, preservedHost, evictedHost, rebuiltHost)) {
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    installed.remove(evictedHost);
+
+    handler.recordCarryOvers(
+        installed,
+        Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)),
+        Collections.singleton(queriedHost));
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 2)
+        .containsEntry(preservedHost, 1);
+  }
+
+  @Test
+  public void should_count_all_unconfirmed_installed_routes_on_a_full_refresh() throws Exception {
+    UUID trackedHost = new UUID(0, 1);
+    UUID newlyInstalledHost = new UUID(0, 2);
+    UUID rebuiltHost = new UUID(0, 3);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    installed.put(trackedHost, new ClientRouteRecord(trackedHost, "127.0.0.1", 9042));
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    installed.put(newlyInstalledHost, new ClientRouteRecord(newlyInstalledHost, "127.0.0.2", 9042));
+    installed.put(rebuiltHost, new ClientRouteRecord(rebuiltHost, "127.0.0.3", 9042));
+
+    handler.recordCarryOvers(
+        installed, Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)), null);
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(trackedHost, 2)
+        .containsEntry(newlyInstalledHost, 1);
+  }
+
+  @Test
+  public void should_report_only_advanced_hosts_at_the_threshold_with_sparse_history() {
+    when(defaultProfile.isDefined(DefaultDriverOption.REPEATED_LOG_INTERVAL)).thenReturn(true);
+    when(defaultProfile.getDuration(DefaultDriverOption.REPEATED_LOG_INTERVAL))
+        .thenReturn(Duration.ZERO);
+    UUID queriedHost = new UUID(0, 1);
+    UUID preservedHost = new UUID(0, 2);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    for (UUID host : Arrays.asList(queriedHost, preservedHost)) {
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    for (int i = 10; i < 20; i++) {
+      UUID host = new UUID(0, i);
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    handler.recordCarryOvers(
+        installed, Collections.emptyMap(), Collections.singleton(preservedHost));
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 2)
+        .containsEntry(preservedHost, 3);
+    int errorsBeforeRefresh = loggedAt(Level.ERROR).size();
+
+    handler.recordCarryOvers(installed, Collections.emptyMap(), Collections.singleton(queriedHost));
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 3)
+        .containsEntry(preservedHost, 3);
+    List<String> errors = loggedAt(Level.ERROR);
+    assertThat(errors).hasSize(errorsBeforeRefresh + 1);
+    assertThat(errors.get(errorsBeforeRefresh))
+        .contains(queriedHost + "=3")
+        .doesNotContain(preservedHost.toString());
   }
 
   @Test

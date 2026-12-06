@@ -864,15 +864,25 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
    *     out of the report too, even at or past the threshold, since a count that did not move is
    *     nothing this pass found out. The next full refresh puts it back in scope and reports it.
    */
-  private void recordCarryOvers(
+  @VisibleForTesting
+  void recordCarryOvers(
       @NonNull Map<UUID, ClientRouteRecord> installedRoutes,
       @NonNull Map<UUID, ClientRouteRecord> newRoutes,
       @Nullable Set<UUID> queriedHostIds) {
     Map<UUID, Integer> previous = carryOverCounts.get();
     Map<UUID, Integer> current = new HashMap<>();
     List<UUID> unconfirmed = new ArrayList<>();
-    for (UUID hostId : installedRoutes.keySet()) {
-      if (newRoutes.containsKey(hostId)) {
+    Set<UUID> relevantHostIds = installedRoutes.keySet();
+    boolean useTargetedCandidates =
+        queriedHostIds != null
+            && (long) queriedHostIds.size() + previous.size() < installedRoutes.size();
+    if (useTargetedCandidates) {
+      relevantHostIds = new HashSet<>(queriedHostIds);
+      relevantHostIds.addAll(previous.keySet());
+    }
+    for (UUID hostId : relevantHostIds) {
+      if ((useTargetedCandidates && !installedRoutes.containsKey(hostId))
+          || newRoutes.containsKey(hostId)) {
         continue;
       }
       if (queriedHostIds != null && !queriedHostIds.contains(hostId)) {
