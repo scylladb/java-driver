@@ -31,6 +31,7 @@ import com.datastax.oss.driver.api.core.config.DriverConfigLoader;
 import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.internal.core.config.ConfigChangeEvent;
 import com.datastax.oss.driver.internal.core.config.MockOptions;
+import com.datastax.oss.driver.internal.core.config.composite.CompositeDriverConfigLoader;
 import com.datastax.oss.driver.internal.core.context.EventBus;
 import com.datastax.oss.driver.internal.core.context.InternalDriverContext;
 import com.datastax.oss.driver.internal.core.context.NettyOptions;
@@ -43,6 +44,7 @@ import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mock;
@@ -84,6 +86,13 @@ public class DefaultDriverConfigLoaderTest {
     configSource = new AtomicReference<>("int1 = 42");
   }
 
+  @After
+  public void teardown() throws Exception {
+    if (adminExecutor != null) {
+      adminExecutor.shutdownGracefully(0, 1, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+    }
+  }
+
   @Test
   public void should_build_initial_config() {
     DefaultDriverConfigLoader loader =
@@ -103,6 +112,92 @@ public class DefaultDriverConfigLoaderTest {
     CapturedTask<?> task = adminExecutor.nextTask();
     assertThat(task.getInitialDelay(TimeUnit.SECONDS)).isEqualTo(12);
     assertThat(task.getPeriod(TimeUnit.SECONDS)).isEqualTo(12);
+  }
+
+  @Test
+  public void should_cancel_reloading_task_on_close() {
+    DefaultDriverConfigLoader loader =
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString(configSource.get()));
+    loader.onDriverInit(context);
+    adminExecutor.waitForNonScheduledTasks();
+    CapturedTask<?> task = adminExecutor.nextTask();
+    loader.close();
+    adminExecutor.waitForNonScheduledTasks();
+    assertThat(task.isCancelled()).isTrue();
+  }
+
+  @Test
+  public void should_not_schedule_reloading_with_zero_interval() {
+    when(defaultProfile.getDuration(DefaultDriverOption.CONFIG_RELOAD_INTERVAL))
+        .thenReturn(Duration.ZERO);
+    DefaultDriverConfigLoader loader =
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString(configSource.get()));
+    loader.onDriverInit(context);
+    adminExecutor.waitForNonScheduledTasks();
+    assertThat(adminExecutor.nextTask()).isNull();
+    loader.close();
+  }
+
+  @Test
+  public void should_not_schedule_reloading_when_disabled() {
+    DefaultDriverConfigLoader loader =
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString(configSource.get()), false);
+    loader.onDriverInit(context);
+    adminExecutor.waitForNonScheduledTasks();
+
+    assertThat(adminExecutor.nextTask()).isNull();
+    assertThat(loader.getInitialConfig()).hasIntOption(MockOptions.INT1, 42);
+    assertThatStage(loader.reload())
+        .isFailed(t -> assertThat(t).isInstanceOf(UnsupportedOperationException.class));
+    loader.close();
+    adminExecutor.waitForNonScheduledTasks();
+  }
+
+  @Test
+  public void should_not_schedule_reloading_from_string() {
+    DriverConfigLoader loader =
+        DriverConfigLoader.fromString("datastax-java-driver.basic.session-name = my-app");
+    loader.onDriverInit(context);
+    adminExecutor.waitForNonScheduledTasks();
+
+    assertThat(adminExecutor.nextTask()).isNull();
+    assertThat(loader.supportsReloading()).isFalse();
+    assertThat(
+            loader
+                .getInitialConfig()
+                .getDefaultProfile()
+                .getString(DefaultDriverOption.SESSION_NAME))
+        .isEqualTo("my-app");
+    loader.close();
+  }
+
+  @Test
+  public void should_reload_enabled_fallback_when_primary_is_disabled() {
+    DefaultDriverConfigLoader primary =
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString("int2 = 7"), false);
+    DefaultDriverConfigLoader fallback =
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString(configSource.get()));
+    DriverConfigLoader loader = new CompositeDriverConfigLoader(primary, fallback);
+    DriverConfig initialConfig = loader.getInitialConfig();
+    assertThat(initialConfig).hasIntOption(MockOptions.INT2, 7);
+    loader.onDriverInit(context);
+    adminExecutor.waitForNonScheduledTasks();
+
+    CapturedTask<?> task = adminExecutor.nextTask();
+    assertThat(task).isNotNull();
+    assertThat(adminExecutor.nextTask()).isNull();
+    configSource.set("int1 = 43");
+    task.run();
+    assertThat(initialConfig).hasIntOption(MockOptions.INT1, 43);
+    verify(eventBus).fire(ConfigChangeEvent.INSTANCE);
+
+    configSource.set("int1 = 44");
+    CompletionStage<Boolean> reloaded = loader.reload();
+    adminExecutor.waitForNonScheduledTasks();
+    assertThatStage(reloaded).isSuccess(changed -> assertThat(changed).isTrue());
+    assertThat(initialConfig).hasIntOption(MockOptions.INT1, 44);
+    loader.close();
+    adminExecutor.waitForNonScheduledTasks();
   }
 
   @Test
