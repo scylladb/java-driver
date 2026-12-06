@@ -64,6 +64,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -646,6 +647,24 @@ public class ClientRoutesTopologyMonitorTest {
     return slot;
   }
 
+  private CompletionStage<Void> refreshWithBoundedCaller(ClientRoutesTopologyMonitor monitor)
+      throws Exception {
+    FutureTask<CompletionStage<Void>> refresh = new FutureTask<>(monitor::refresh);
+    Thread caller = new Thread(refresh, "client-routes-bounded-caller");
+    try {
+      caller.start();
+      // Bound repeated backoff regressions, rather than a single race's scheduling latency.
+      CompletionStage<Void> result = refresh.get(5, TimeUnit.SECONDS);
+      caller.join(5000);
+      assertThat(caller.isAlive()).isFalse();
+      return result;
+    } finally {
+      caller.interrupt();
+      caller.join(5000);
+      assertThat(caller.isAlive()).isFalse();
+    }
+  }
+
   @Test
   public void should_retry_after_refresh_releases_slot_before_read() throws Exception {
     CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
@@ -741,7 +760,7 @@ public class ClientRoutesTopologyMonitorTest {
     AtomicReference<Object> slot = spyRefreshSlot(handler);
     Mockito.doReturn(false).when(slot).compareAndSet(Mockito.isNull(), Mockito.any());
     int queries = handler.capturedQueries.size();
-    assertThat(handler.refresh().toCompletableFuture()).isCompleted();
+    assertThat(refreshWithBoundedCaller(handler).toCompletableFuture()).isCompleted();
     assertThat(handler.capturedQueries).hasSize(queries);
     Mockito.verify(slot, Mockito.times(30)).compareAndSet(Mockito.isNull(), Mockito.any());
     assertThat(loggedAt(Level.WARN))
@@ -791,7 +810,7 @@ public class ClientRoutesTopologyMonitorTest {
               invocation -> reads.incrementAndGet() <= 30 ? null : invocation.callRealMethod())
           .when(slot)
           .get();
-      CompletionStage<Void> observed = h.refresh();
+      CompletionStage<Void> observed = refreshWithBoundedCaller(h);
       assertThat(observed.toCompletableFuture()).isNotDone();
       Mockito.verify(slot, Mockito.times(30)).compareAndSet(Mockito.isNull(), Mockito.any());
       Mockito.reset(slot);
