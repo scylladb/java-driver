@@ -75,6 +75,7 @@ import com.datastax.oss.driver.internal.core.pool.ChannelPool;
 import com.datastax.oss.driver.internal.core.protocol.TabletInfo;
 import com.datastax.oss.driver.internal.core.session.DefaultSession;
 import com.datastax.oss.driver.internal.core.session.RepreparePayload;
+import com.datastax.oss.driver.internal.core.session.throttling.RateLimitingRequestThrottler;
 import com.datastax.oss.driver.internal.core.tracker.NoopRequestTracker;
 import com.datastax.oss.driver.internal.core.tracker.RequestLogger;
 import com.datastax.oss.driver.internal.core.util.Loggers;
@@ -803,6 +804,10 @@ public class CqlRequestHandler implements Throttled {
       return;
     }
     if (!throttlerReleased.compareAndSet(false, true)) {
+      return;
+    }
+    if (admitted && throttler.getClass() == RateLimitingRequestThrottler.class) {
+      // Active requests have left the rate throttler queue and need no completion bookkeeping.
       return;
     }
     if (error instanceof DriverTimeoutException) {
