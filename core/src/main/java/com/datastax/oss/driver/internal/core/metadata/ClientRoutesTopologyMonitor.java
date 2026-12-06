@@ -986,22 +986,22 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     // 10 retries is more than enough (matches gocql's ceiling)
     for (int attempt = 0; attempt < 10; attempt++) {
       current = resolvedRoutesCache.get();
-      candidate = new HashMap<>(current);
+      candidate = null;
 
       for (Map.Entry<UUID, ClientRouteRecord> entry : incoming.entrySet()) {
         UUID hostId = entry.getKey();
         ClientRouteRecord next = entry.getValue();
-        ClientRouteRecord existing = candidate.get(hostId);
+        ClientRouteRecord existing = current.get(hostId);
 
-        if (existing == null) {
-          // New route — append it
-          candidate.put(hostId, next);
-        } else if (!existing.equals(next)) {
+        if (existing == null || !existing.equals(next)) {
+          if (candidate == null) {
+            candidate = new HashMap<>(current);
+          }
           candidate.put(hostId, next);
         }
       }
 
-      if (candidate.equals(current)) {
+      if (candidate == null || candidate.equals(current)) {
         return; // no changes — skip CAS
       }
       if (resolvedRoutesCache.compareAndSet(current, Collections.unmodifiableMap(candidate))) {

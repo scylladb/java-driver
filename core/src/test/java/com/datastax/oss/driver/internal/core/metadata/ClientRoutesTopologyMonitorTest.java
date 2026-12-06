@@ -52,6 +52,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.MalformedInputException;
 import java.time.Duration;
 import java.util.AbstractList;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -60,6 +61,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -377,6 +379,159 @@ public class ClientRoutesTopologyMonitorTest {
     // hostId1 should have new port, hostId2 should be unchanged
     assertThat(handler.resolve(hostId1).getPort()).isEqualTo(9999);
     assertThat(handler.resolve(hostId2).getPort()).isEqualTo(9042);
+  }
+
+  @Test
+  public void should_keep_snapshot_for_empty_and_equal_merges() {
+    UUID hostId = UUID.randomUUID();
+    ClientRouteRecord original = new ClientRouteRecord(hostId, "127.0.0.1", 9042);
+    handler.setRoutes(ImmutableMap.of(hostId, original));
+    Map<UUID, ClientRouteRecord> snapshot = handler.getRoutes();
+
+    handler.mergeRoutesForTest(Collections.emptyMap());
+    assertThat(handler.getRoutes()).isSameAs(snapshot);
+    handler.mergeRoutesForTest(
+        ImmutableMap.of(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042)));
+
+    assertThat(handler.getRoutes()).isSameAs(snapshot);
+    assertThat(handler.getRoutes().get(hostId)).isSameAs(original);
+  }
+
+  @Test
+  public void should_not_traverse_cached_entries_for_empty_merge() throws Exception {
+    assertNoCacheTraversal(false);
+  }
+
+  @Test
+  public void should_not_traverse_cached_entries_for_equal_merge() throws Exception {
+    assertNoCacheTraversal(true);
+  }
+
+  @SuppressWarnings("unchecked")
+  private void assertNoCacheTraversal(boolean equal) throws Exception {
+    Field field = ClientRoutesTopologyMonitor.class.getDeclaredField("resolvedRoutesCache");
+    field.setAccessible(true);
+    AtomicReference<Map<UUID, ClientRouteRecord>> cache =
+        (AtomicReference<Map<UUID, ClientRouteRecord>>) field.get(handler);
+    UUID hostId = UUID.randomUUID();
+    AtomicInteger traversals = new AtomicInteger();
+    Map<UUID, ClientRouteRecord> snapshot =
+        new HashMap<UUID, ClientRouteRecord>() {
+          @Override
+          public Set<Entry<UUID, ClientRouteRecord>> entrySet() {
+            traversals.incrementAndGet();
+            return super.entrySet();
+          }
+        };
+    snapshot.put(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042));
+    cache.set(Collections.unmodifiableMap(snapshot));
+
+    handler.mergeRoutesForTest(
+        equal
+            ? ImmutableMap.of(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042))
+            : Collections.emptyMap());
+    assertThat(traversals).hasValue(0);
+  }
+
+  @Test
+  public void should_retain_equal_records_when_publishing_changed_merge() {
+    UUID unchangedHost = UUID.randomUUID();
+    UUID changedHost = UUID.randomUUID();
+    ClientRouteRecord original = new ClientRouteRecord(unchangedHost, "127.0.0.1", 9042);
+    ClientRouteRecord previous = new ClientRouteRecord(changedHost, "127.0.0.2", 9042);
+    ClientRouteRecord replacement = new ClientRouteRecord(changedHost, "127.0.0.2", 9142);
+    handler.setRoutes(ImmutableMap.of(unchangedHost, original, changedHost, previous));
+    Map<UUID, ClientRouteRecord> snapshot = handler.getRoutes();
+
+    handler.mergeRoutesForTest(
+        ImmutableMap.of(
+            unchangedHost,
+            new ClientRouteRecord(unchangedHost, "127.0.0.1", 9042),
+            changedHost,
+            replacement));
+
+    assertThat(handler.getRoutes().get(unchangedHost)).isSameAs(original);
+    assertThat(handler.getRoutes().get(changedHost)).isSameAs(replacement);
+    assertThat(snapshot.get(changedHost)).isSameAs(previous);
+    assertThatThrownBy(() -> handler.getRoutes().clear())
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  public void should_preserve_null_mapping_equality_and_insert_absent_null_mapping() {
+    UUID existingHost = UUID.randomUUID();
+    UUID absentHost = UUID.randomUUID();
+    handler.setRoutes(Collections.singletonMap(existingHost, null));
+    Map<UUID, ClientRouteRecord> snapshot = handler.getRoutes();
+
+    handler.mergeRoutesForTest(Collections.singletonMap(existingHost, null));
+    assertThat(handler.getRoutes()).isSameAs(snapshot);
+    handler.mergeRoutesForTest(Collections.singletonMap(absentHost, null));
+
+    assertThat(handler.getRoutes()).containsKeys(existingHost, absentHost);
+    assertThat(handler.getRoutes().get(absentHost)).isNull();
+    assertThat(snapshot).doesNotContainKey(absentHost);
+  }
+
+  @Test
+  public void should_merge_candidate_with_concurrent_winner() {
+    UUID oldHost = UUID.randomUUID();
+    UUID newHost = UUID.randomUUID();
+    UUID winnerHost = UUID.randomUUID();
+    ClientRouteRecord original = new ClientRouteRecord(oldHost, "127.0.0.1", 9042);
+    ClientRouteRecord added = new ClientRouteRecord(newHost, "127.0.0.2", 9042);
+    ClientRouteRecord winnerOnly = new ClientRouteRecord(winnerHost, "127.0.0.3", 9042);
+    handler.setRoutes(ImmutableMap.of(oldHost, original));
+    Map<UUID, ClientRouteRecord> incoming =
+        new AbstractMap<UUID, ClientRouteRecord>() {
+          @Override
+          public Set<Entry<UUID, ClientRouteRecord>> entrySet() {
+            handler.setRoutes(
+                ImmutableMap.of(
+                    oldHost,
+                    new ClientRouteRecord(oldHost, "127.0.0.1", 9999),
+                    winnerHost,
+                    winnerOnly));
+            return Collections.singletonMap(newHost, added).entrySet();
+          }
+        };
+
+    handler.mergeRoutesForTest(incoming);
+
+    assertThat(handler.getRoutes())
+        .containsEntry(newHost, added)
+        .containsEntry(winnerHost, winnerOnly);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void should_stop_after_ten_merge_collisions() throws Exception {
+    Field field = ClientRoutesTopologyMonitor.class.getDeclaredField("resolvedRoutesCache");
+    field.setAccessible(true);
+    AtomicReference<Map<UUID, ClientRouteRecord>> cache =
+        (AtomicReference<Map<UUID, ClientRouteRecord>>) field.get(handler);
+    UUID hostId = UUID.randomUUID();
+    AtomicInteger copies = new AtomicInteger();
+    class CollidingMap extends HashMap<UUID, ClientRouteRecord> {
+      CollidingMap() {
+        put(new UUID(0, 0), new ClientRouteRecord(new UUID(0, 0), "127.0.0.2", 9042));
+      }
+
+      @Override
+      public Set<Entry<UUID, ClientRouteRecord>> entrySet() {
+        copies.incrementAndGet();
+        cache.set(new CollidingMap());
+        return super.entrySet();
+      }
+    }
+    cache.set(new CollidingMap());
+
+    handler.mergeRoutesForTest(
+        ImmutableMap.of(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042)));
+
+    assertThat(copies).hasValue(10);
+    assertThat(handler.getRoutes()).doesNotContainKey(hostId);
+    assertThat(loggedAt(Level.WARN)).anyMatch(message -> message.contains("after 10 CAS attempts"));
   }
 
   @Test
