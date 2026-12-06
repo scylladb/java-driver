@@ -21,7 +21,6 @@ import com.datastax.oss.driver.api.core.context.DriverContext;
 import com.datastax.oss.driver.internal.core.util.DefaultDependencyChecker;
 import com.datastax.oss.driver.internal.core.util.Dependency;
 import io.netty.buffer.ByteBuf;
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import net.jcip.annotations.ThreadSafe;
 import org.xerial.snappy.Snappy;
@@ -66,12 +65,19 @@ public class SnappyCompressor extends ByteBufCompressor {
       int written = Snappy.compress(in, out);
       // Set the writer index so the amount of written bytes is reflected
       output.writerIndex(output.writerIndex() + written);
-      return output;
-    } catch (IOException e) {
+    } catch (Exception e) {
       // release output buffer so we not leak and rethrow exception.
       output.release();
+      if (e instanceof RuntimeException) {
+        throw (RuntimeException) e;
+      }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      output.release();
+      throw e;
     }
+    return output;
   }
 
   @Override
@@ -94,12 +100,19 @@ public class SnappyCompressor extends ByteBufCompressor {
 
       // Increase the writerIndex with the written bytes.
       output.writerIndex(output.writerIndex() + written);
-      return output;
-    } catch (IOException e) {
+    } catch (Exception e) {
       // release output buffer so we not leak and rethrow exception.
       output.release();
+      if (e instanceof RuntimeException) {
+        throw (RuntimeException) e;
+      }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      output.release();
+      throw e;
     }
+    return output;
   }
 
   @Override
@@ -130,14 +143,23 @@ public class SnappyCompressor extends ByteBufCompressor {
       int size = Snappy.uncompress(in, out);
       // Set the writer index so the amount of written bytes is reflected
       output.writerIndex(output.writerIndex() + size);
-      return output;
-    } catch (IOException e) {
+    } catch (Exception e) {
       // release output buffer so we not leak and rethrow exception.
       if (output != null) {
         output.release();
       }
+      if (e instanceof RuntimeException) {
+        throw (RuntimeException) e;
+      }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      if (output != null) {
+        output.release();
+      }
+      throw e;
     }
+    return output;
   }
 
   @Override
@@ -165,13 +187,22 @@ public class SnappyCompressor extends ByteBufCompressor {
 
       // Increase the writerIndex with the written bytes.
       output.writerIndex(output.writerIndex() + written);
-      return output;
-    } catch (IOException e) {
+    } catch (Exception e) {
       // release output buffer so we not leak and rethrow exception.
       if (output != null) {
         output.release();
       }
+      if (e instanceof RuntimeException) {
+        throw (RuntimeException) e;
+      }
       throw new RuntimeException(e);
+    } catch (Error e) {
+      // Errors such as SnappyError skip catch (Exception); release the output and rethrow as is.
+      if (output != null) {
+        output.release();
+      }
+      throw e;
     }
+    return output;
   }
 }
