@@ -44,7 +44,6 @@ import com.datastax.oss.driver.internal.core.control.ControlConnection;
 import com.datastax.oss.driver.internal.core.util.concurrent.CompletableFutures;
 import com.datastax.oss.driver.shaded.guava.common.collect.ImmutableMap;
 import edu.umd.cs.findbugs.annotations.NonNull;
-import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
@@ -60,7 +59,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -2414,7 +2412,7 @@ public class ClientRoutesTopologyMonitorTest {
     for (UUID host : Arrays.asList(queriedHost, preservedHost, rebuiltHost, evictedHost)) {
       installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
     }
-    recordCarryOvers(installed, Collections.emptyMap(), null);
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
     Map<UUID, Integer> snapshot = handler.getCarryOverCounts();
     installed.remove(evictedHost);
     installed.put(untrackedHost, new ClientRouteRecord(untrackedHost, "127.0.0.1", 9042));
@@ -2423,7 +2421,7 @@ public class ClientRoutesTopologyMonitorTest {
       installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
     }
 
-    recordCarryOvers(
+    handler.recordCarryOvers(
         installed,
         Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)),
         new HashSet<>(Arrays.asList(queriedHost, absentQueriedHost)));
@@ -2449,10 +2447,10 @@ public class ClientRoutesTopologyMonitorTest {
     for (UUID host : Arrays.asList(queriedHost, preservedHost, evictedHost, rebuiltHost)) {
       installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
     }
-    recordCarryOvers(installed, Collections.emptyMap(), null);
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
     installed.remove(evictedHost);
 
-    recordCarryOvers(
+    handler.recordCarryOvers(
         installed,
         Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)),
         Collections.singleton(queriedHost));
@@ -2470,11 +2468,11 @@ public class ClientRoutesTopologyMonitorTest {
     UUID rebuiltHost = new UUID(0, 3);
     Map<UUID, ClientRouteRecord> installed = new HashMap<>();
     installed.put(trackedHost, new ClientRouteRecord(trackedHost, "127.0.0.1", 9042));
-    recordCarryOvers(installed, Collections.emptyMap(), null);
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
     installed.put(newlyInstalledHost, new ClientRouteRecord(newlyInstalledHost, "127.0.0.2", 9042));
     installed.put(rebuiltHost, new ClientRouteRecord(rebuiltHost, "127.0.0.3", 9042));
 
-    recordCarryOvers(
+    handler.recordCarryOvers(
         installed, Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)), null);
 
     assertThat(handler.getCarryOverCounts())
@@ -2483,16 +2481,42 @@ public class ClientRoutesTopologyMonitorTest {
         .containsEntry(newlyInstalledHost, 1);
   }
 
-  private void recordCarryOvers(
-      Map<UUID, ClientRouteRecord> installed,
-      Map<UUID, ClientRouteRecord> rebuilt,
-      Set<UUID> queried)
-      throws Exception {
-    Method method =
-        ClientRoutesTopologyMonitor.class.getDeclaredMethod(
-            "recordCarryOvers", Map.class, Map.class, Set.class);
-    method.setAccessible(true);
-    method.invoke(handler, installed, rebuilt, queried);
+  @Test
+  public void should_report_only_advanced_hosts_at_the_threshold_with_sparse_history() {
+    when(defaultProfile.isDefined(DefaultDriverOption.REPEATED_LOG_INTERVAL)).thenReturn(true);
+    when(defaultProfile.getDuration(DefaultDriverOption.REPEATED_LOG_INTERVAL))
+        .thenReturn(Duration.ZERO);
+    UUID queriedHost = new UUID(0, 1);
+    UUID preservedHost = new UUID(0, 2);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    for (UUID host : Arrays.asList(queriedHost, preservedHost)) {
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    handler.recordCarryOvers(installed, Collections.emptyMap(), null);
+    for (int i = 10; i < 20; i++) {
+      UUID host = new UUID(0, i);
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    handler.recordCarryOvers(
+        installed, Collections.emptyMap(), Collections.singleton(preservedHost));
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 2)
+        .containsEntry(preservedHost, 3);
+    int errorsBeforeRefresh = loggedAt(Level.ERROR).size();
+
+    handler.recordCarryOvers(installed, Collections.emptyMap(), Collections.singleton(queriedHost));
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 3)
+        .containsEntry(preservedHost, 3);
+    List<String> errors = loggedAt(Level.ERROR);
+    assertThat(errors).hasSize(errorsBeforeRefresh + 1);
+    assertThat(errors.get(errorsBeforeRefresh))
+        .contains(queriedHost + "=3")
+        .doesNotContain(preservedHost.toString());
   }
 
   @Test
