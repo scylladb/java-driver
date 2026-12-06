@@ -549,8 +549,6 @@ explicitly declare a dependency on the Esri library:
 </dependency>
 ```
 
-See the [integration](../manual/core/integration/#esri) section in the manual for more details.
-
 ### 4.13.0
 
 #### Enhanced support for GraalVM native images 
