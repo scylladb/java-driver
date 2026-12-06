@@ -2645,6 +2645,48 @@ public class ClientRoutesTopologyMonitorTest {
     assertThat(bus.unregisterCalls.get()).isEqualTo(1);
   }
 
+  @Test
+  public void should_wait_for_listener_unregistration_on_concurrent_close() throws Exception {
+    CountDownLatch unregisterStarted = new CountDownLatch(1);
+    CountDownLatch finishUnregister = new CountDownLatch(1);
+    CountingEventBus bus =
+        new CountingEventBus() {
+          @Override
+          public <EventT> boolean unregister(Object key, Class<EventT> eventClass) {
+            unregisterStarted.countDown();
+            try {
+              assertThat(finishUnregister.await(5, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new AssertionError(e);
+            }
+            return super.unregister(key, eventClass);
+          }
+        };
+    TestableClientRoutesTopologyMonitor closingHandler = handlerOn(bus);
+    when(controlConnection.channel()).thenReturn(Mockito.mock(DriverChannel.class));
+    when(controlConnection.init(anyBoolean(), anyBoolean(), anyBoolean()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+    closingHandler.init().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    CompletableFuture<CompletionStage<Void>> firstCall =
+        CompletableFuture.supplyAsync(closingHandler::closeAsync);
+    CompletionStage<Void> secondClose;
+    try {
+      assertThat(unregisterStarted.await(5, TimeUnit.SECONDS)).isTrue();
+      secondClose = closingHandler.forceCloseAsync();
+      assertThat(secondClose).isSameAs(closingHandler.closeFuture());
+      assertThat(secondClose.toCompletableFuture().isDone()).isFalse();
+    } finally {
+      finishUnregister.countDown();
+    }
+
+    assertThat(firstCall.get(5, TimeUnit.SECONDS)).isSameAs(secondClose);
+    secondClose.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    assertThat(bus.unregisterCalls.get()).isEqualTo(1);
+    assertThat(bus.removals.get()).isEqualTo(1);
+  }
+
   // ---- consecutive empty results ------------------------------------------
 
   @Test
