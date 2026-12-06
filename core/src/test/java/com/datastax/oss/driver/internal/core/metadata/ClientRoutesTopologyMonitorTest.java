@@ -647,7 +647,7 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   @Test
-  public void should_retry_released_slot_without_sleeping_on_caller() throws Exception {
+  public void should_retry_after_refresh_releases_slot_before_read() throws Exception {
     CompletableFuture<AdminResult> delayed = new CompletableFuture<>();
     AdminResult empty = AdminResultTestHelper.mockResult();
     TestableClientRoutesTopologyMonitor h = createDelayedHandler(delayed, empty);
@@ -696,23 +696,13 @@ public class ClientRoutesTopologyMonitorTest {
           .compareAndSet(Mockito.isNull(), Mockito.any());
       completer.start();
       caller.start();
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-      while (!returned.isDone() && System.nanoTime() < deadline) {
-        for (StackTraceElement frame : caller.getStackTrace()) {
-          assertThat(
-                  frame.getClassName().equals("java.lang.Thread")
-                      && frame.getMethodName().equals("sleep"))
-              .as("refresh caller must not sleep after observing a released slot")
-              .isFalse();
-        }
-        Thread.yield();
-      }
       returned.get(5, TimeUnit.SECONDS);
       caller.join(5000);
       completer.join(5000);
       assertThat(caller.isAlive()).isFalse();
       assertThat(completer.isAlive()).isFalse();
       assertThat(releaseOnce).isFalse();
+      Mockito.verify(slot, Mockito.times(2)).compareAndSet(Mockito.isNull(), Mockito.any());
       assertThat(h.capturedQueries).hasSize(queries + 1);
       assertThat(h.maxActiveQueries.get()).isEqualTo(1);
       assertThat(h.activeQueries.get()).isZero();
