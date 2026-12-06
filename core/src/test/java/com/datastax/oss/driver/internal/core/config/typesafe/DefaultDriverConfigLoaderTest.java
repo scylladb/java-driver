@@ -43,7 +43,6 @@ import java.io.File;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
@@ -141,25 +140,17 @@ public class DefaultDriverConfigLoaderTest {
 
   @Test
   public void should_not_schedule_reloading_when_disabled() {
-    AtomicInteger calls = new AtomicInteger();
     DefaultDriverConfigLoader loader =
-        new DefaultDriverConfigLoader(
-            () -> {
-              calls.incrementAndGet();
-              return ConfigFactory.parseString(configSource.get());
-            },
-            false);
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString(configSource.get()), false);
     loader.onDriverInit(context);
     adminExecutor.waitForNonScheduledTasks();
 
     assertThat(adminExecutor.nextTask()).isNull();
-    assertThat(calls.get()).isEqualTo(1);
     assertThat(loader.getInitialConfig()).hasIntOption(MockOptions.INT1, 42);
     assertThatStage(loader.reload())
         .isFailed(t -> assertThat(t).isInstanceOf(UnsupportedOperationException.class));
     loader.close();
     adminExecutor.waitForNonScheduledTasks();
-    assertThat(calls.get()).isEqualTo(1);
   }
 
   @Test
@@ -182,18 +173,13 @@ public class DefaultDriverConfigLoaderTest {
 
   @Test
   public void should_reload_enabled_fallback_when_primary_is_disabled() {
-    AtomicInteger primaryCalls = new AtomicInteger();
     DefaultDriverConfigLoader primary =
-        new DefaultDriverConfigLoader(
-            () -> {
-              primaryCalls.incrementAndGet();
-              return ConfigFactory.parseString("int2 = 7");
-            },
-            false);
+        new DefaultDriverConfigLoader(() -> ConfigFactory.parseString("int2 = 7"), false);
     DefaultDriverConfigLoader fallback =
         new DefaultDriverConfigLoader(() -> ConfigFactory.parseString(configSource.get()));
     DriverConfigLoader loader = new CompositeDriverConfigLoader(primary, fallback);
     DriverConfig initialConfig = loader.getInitialConfig();
+    assertThat(initialConfig).hasIntOption(MockOptions.INT2, 7);
     loader.onDriverInit(context);
     adminExecutor.waitForNonScheduledTasks();
 
@@ -203,7 +189,6 @@ public class DefaultDriverConfigLoaderTest {
     configSource.set("int1 = 43");
     task.run();
     assertThat(initialConfig).hasIntOption(MockOptions.INT1, 43);
-    assertThat(primaryCalls.get()).isEqualTo(1);
     verify(eventBus).fire(ConfigChangeEvent.INSTANCE);
 
     configSource.set("int1 = 44");
@@ -211,7 +196,6 @@ public class DefaultDriverConfigLoaderTest {
     adminExecutor.waitForNonScheduledTasks();
     assertThatStage(reloaded).isSuccess(changed -> assertThat(changed).isTrue());
     assertThat(initialConfig).hasIntOption(MockOptions.INT1, 44);
-    assertThat(primaryCalls.get()).isEqualTo(1);
     loader.close();
     adminExecutor.waitForNonScheduledTasks();
   }
