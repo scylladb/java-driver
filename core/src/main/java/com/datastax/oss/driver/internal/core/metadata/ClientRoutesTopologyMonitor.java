@@ -154,7 +154,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     }
   }
 
-  private volatile Object clientRoutesUpdateKey;
+  private final AtomicReference<Object> clientRoutesUpdateKey = new AtomicReference<>();
 
   public ClientRoutesTopologyMonitor(
       @NonNull InternalDriverContext context, @NonNull ClientRoutesConfig config) {
@@ -185,13 +185,13 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     if (closed) {
       return CompletableFuture.completedFuture(null);
     }
-    this.clientRoutesUpdateKey =
+    clientRoutesUpdateKey.set(
         context
             .getEventBus()
-            .register(ClientRoutesUpdateEvent.class, this::onClientRoutesUpdateEvent);
+            .register(ClientRoutesUpdateEvent.class, this::onClientRoutesUpdateEvent));
     if (closed) {
-      // init() raced with closeAsync(): unregister listeners we just added
-      context.getEventBus().unregister(clientRoutesUpdateKey, ClientRoutesUpdateEvent.class);
+      // init() raced with closeAsync(): unregister the listener we just added
+      unregisterClientRoutesUpdateListener();
       return CompletableFuture.completedFuture(null);
     }
     // First establish the control connection (super.init()), then pre-load client routes so that
@@ -203,9 +203,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
         .whenComplete(
             (result, error) -> {
               if (error != null) {
-                context
-                    .getEventBus()
-                    .unregister(clientRoutesUpdateKey, ClientRoutesUpdateEvent.class);
+                unregisterClientRoutesUpdateListener();
               }
             });
   }
@@ -1054,11 +1052,16 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   @Override
   public CompletionStage<Void> closeAsync() {
     closed = true;
-    if (clientRoutesUpdateKey != null) {
-      context.getEventBus().unregister(clientRoutesUpdateKey, ClientRoutesUpdateEvent.class);
-    }
+    unregisterClientRoutesUpdateListener();
     LOG.debug("[{}] ClientRoutesTopologyMonitor closed", logPrefix);
     return super.closeAsync();
+  }
+
+  private void unregisterClientRoutesUpdateListener() {
+    Object key = clientRoutesUpdateKey.getAndSet(null);
+    if (key != null) {
+      context.getEventBus().unregister(key, ClientRoutesUpdateEvent.class);
+    }
   }
 
   /**
