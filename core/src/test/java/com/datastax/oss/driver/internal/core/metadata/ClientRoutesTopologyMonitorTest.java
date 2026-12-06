@@ -2418,6 +2418,10 @@ public class ClientRoutesTopologyMonitorTest {
     Map<UUID, Integer> snapshot = handler.getCarryOverCounts();
     installed.remove(evictedHost);
     installed.put(untrackedHost, new ClientRouteRecord(untrackedHost, "127.0.0.1", 9042));
+    for (int i = 10; i < 20; i++) {
+      UUID host = new UUID(0, i);
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
 
     recordCarryOvers(
         installed,
@@ -2432,6 +2436,31 @@ public class ClientRoutesTopologyMonitorTest {
     assertThatThrownBy(() -> handler.getCarryOverCounts().put(untrackedHost, 1))
         .isInstanceOf(UnsupportedOperationException.class);
     assertThat(loggedAt(Level.ERROR)).isEmpty();
+  }
+
+  @Test
+  public void should_preserve_history_semantics_when_targeted_candidates_are_dense()
+      throws Exception {
+    UUID queriedHost = new UUID(0, 1);
+    UUID preservedHost = new UUID(0, 2);
+    UUID evictedHost = new UUID(0, 3);
+    UUID rebuiltHost = new UUID(0, 4);
+    Map<UUID, ClientRouteRecord> installed = new HashMap<>();
+    for (UUID host : Arrays.asList(queriedHost, preservedHost, evictedHost, rebuiltHost)) {
+      installed.put(host, new ClientRouteRecord(host, "127.0.0.1", 9042));
+    }
+    recordCarryOvers(installed, Collections.emptyMap(), null);
+    installed.remove(evictedHost);
+
+    recordCarryOvers(
+        installed,
+        Collections.singletonMap(rebuiltHost, installed.get(rebuiltHost)),
+        Collections.singleton(queriedHost));
+
+    assertThat(handler.getCarryOverCounts())
+        .hasSize(2)
+        .containsEntry(queriedHost, 2)
+        .containsEntry(preservedHost, 1);
   }
 
   @Test

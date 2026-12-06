@@ -885,12 +885,15 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     Map<UUID, Integer> current = new HashMap<>();
     List<UUID> unconfirmed = new ArrayList<>();
     Set<UUID> relevantHostIds = installedRoutes.keySet();
-    if (queriedHostIds != null) {
+    boolean useTargetedCandidates =
+        queriedHostIds != null
+            && (long) queriedHostIds.size() + previous.size() < installedRoutes.size();
+    if (useTargetedCandidates) {
       relevantHostIds = new HashSet<>(queriedHostIds);
       relevantHostIds.addAll(previous.keySet());
     }
     for (UUID hostId : relevantHostIds) {
-      if ((queriedHostIds != null && !installedRoutes.containsKey(hostId))
+      if ((useTargetedCandidates && !installedRoutes.containsKey(hostId))
           || newRoutes.containsKey(hostId)) {
         continue;
       }
