@@ -198,9 +198,9 @@ public class ByteBufCompressorTest {
   }
 
   /**
-   * Trailing bytes make the frame longer than what LZ4 actually reads, which is the mismatch the
-   * decompress path guards against. Also proves the output buffer is released on that path rather
-   * than leaked.
+   * Trailing bytes make the frame longer than the LZ4 block. The decompressor is given the whole
+   * frame as the compressed length, so lz4-java rejects it as malformed. Also proves the output
+   * buffer is released on that path rather than leaked.
    */
   @Test
   public void should_reject_a_heap_frame_whose_length_does_not_match() {
@@ -209,8 +209,7 @@ public class ByteBufCompressorTest {
     compressed.writeBytes(new byte[] {1, 2, 3, 4});
 
     assertThatThrownBy(() -> lz4.decompressWithoutLength(compressed, PAYLOAD.length))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Compressed lengths mismatch");
+        .isInstanceOf(LZ4Exception.class);
 
     assertThat(allocator.lastAllocated().refCnt()).isZero();
   }
@@ -222,8 +221,62 @@ public class ByteBufCompressorTest {
     compressed.writeBytes(new byte[] {1, 2, 3, 4});
 
     assertThatThrownBy(() -> lz4.decompressWithoutLength(compressed, PAYLOAD.length))
+        .isInstanceOf(LZ4Exception.class);
+
+    assertThat(allocator.lastAllocated().refCnt()).isZero();
+  }
+
+  /**
+   * A frame that announces more bytes than its block holds decompresses fine but comes up short.
+   * The safe decompressor treats the uncompressed length as an upper bound, so the length check is
+   * what catches it.
+   */
+  @Test
+  public void should_reject_a_heap_frame_shorter_than_its_uncompressed_length() {
+    Lz4Compressor lz4 = new Lz4Compressor("test");
+    ByteBuf compressed = lz4.compressWithoutLength(allocator.heapBuffer().writeBytes(PAYLOAD));
+
+    assertThatThrownBy(() -> lz4.decompressWithoutLength(compressed, PAYLOAD.length + 1))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Compressed lengths mismatch");
+        .hasMessageContaining("Uncompressed lengths mismatch");
+
+    assertThat(allocator.lastAllocated().refCnt()).isZero();
+  }
+
+  @Test
+  public void should_reject_a_direct_frame_shorter_than_its_uncompressed_length() {
+    Lz4Compressor lz4 = new Lz4Compressor("test");
+    ByteBuf compressed = lz4.compressWithoutLength(allocator.directBuffer().writeBytes(PAYLOAD));
+
+    assertThatThrownBy(() -> lz4.decompressWithoutLength(compressed, PAYLOAD.length + 1))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Uncompressed lengths mismatch");
+
+    assertThat(allocator.lastAllocated().refCnt()).isZero();
+  }
+
+  /**
+   * A frame that announces fewer bytes than its block holds would overflow the output buffer.
+   * lz4-java refuses to write past the uncompressed length and throws.
+   */
+  @Test
+  public void should_reject_a_heap_frame_longer_than_its_uncompressed_length() {
+    Lz4Compressor lz4 = new Lz4Compressor("test");
+    ByteBuf compressed = lz4.compressWithoutLength(allocator.heapBuffer().writeBytes(PAYLOAD));
+
+    assertThatThrownBy(() -> lz4.decompressWithoutLength(compressed, PAYLOAD.length - 1))
+        .isInstanceOf(LZ4Exception.class);
+
+    assertThat(allocator.lastAllocated().refCnt()).isZero();
+  }
+
+  @Test
+  public void should_reject_a_direct_frame_longer_than_its_uncompressed_length() {
+    Lz4Compressor lz4 = new Lz4Compressor("test");
+    ByteBuf compressed = lz4.compressWithoutLength(allocator.directBuffer().writeBytes(PAYLOAD));
+
+    assertThatThrownBy(() -> lz4.decompressWithoutLength(compressed, PAYLOAD.length - 1))
+        .isInstanceOf(LZ4Exception.class);
 
     assertThat(allocator.lastAllocated().refCnt()).isZero();
   }
