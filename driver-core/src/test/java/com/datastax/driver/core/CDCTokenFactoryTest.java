@@ -100,15 +100,14 @@ public class CDCTokenFactoryTest {
   }
 
   @Test(groups = "unit")
-  public void should_hash_short_key_to_its_first_eight_bytes_without_version_check() {
+  public void should_hash_twelve_byte_key_to_min_token() {
     ByteBuffer key = ByteBuffer.allocate(12);
     key.putLong(123L).putInt(0);
     key.flip();
 
-    // Pins current behaviour (#1191): the server routes non-16-byte keys to the minimum token
     Token token = factory.hash(key);
 
-    assertCdcToken(token, 123L);
+    assertThat(token).isSameAs(factory.minToken());
     assertThat(key.position()).isEqualTo(0);
     String logs = appender.get();
     assertThat(countOccurrences(logs, INVALID_LENGTH)).isEqualTo(1);
@@ -117,13 +116,12 @@ public class CDCTokenFactoryTest {
   }
 
   @Test(groups = "unit")
-  public void should_hash_long_key_to_its_first_eight_bytes_without_version_check() {
+  public void should_hash_long_key_to_min_token() {
     ByteBuffer key = ByteBuffer.allocate(24);
     key.putLong(-5L).putLong(0L).putLong(0L);
     key.flip();
 
-    // Pins current behaviour (#1191): the server routes non-16-byte keys to the minimum token
-    assertCdcToken(factory.hash(key), -5L);
+    assertThat(factory.hash(key)).isSameAs(factory.minToken());
     String logs = appender.get();
     assertThat(countOccurrences(logs, INVALID_LENGTH)).isEqualTo(1);
     assertThat(logs).contains("but got 24 bytes");
@@ -131,13 +129,12 @@ public class CDCTokenFactoryTest {
   }
 
   @Test(groups = "unit")
-  public void should_hash_key_of_exactly_eight_bytes() {
+  public void should_hash_eight_byte_key_to_min_token() {
     ByteBuffer key = ByteBuffer.allocate(8);
     key.putLong(77L);
     key.flip();
 
-    // Pins current behaviour (#1191): the server routes non-16-byte keys to the minimum token
-    assertCdcToken(factory.hash(key), 77L);
+    assertThat(factory.hash(key)).isSameAs(factory.minToken());
     assertThat(countOccurrences(appender.get(), INVALID_LENGTH)).isEqualTo(1);
   }
 
