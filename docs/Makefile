@@ -47,7 +47,6 @@ clean:
 # Generate output commands
 .PHONY: dirhtml
 dirhtml: setup
-	@$(javadoc)
 	$(SPHINXBUILD) -b dirhtml $(ALLSPHINXOPTS) $(BUILDDIR)/dirhtml
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/dirhtml."
