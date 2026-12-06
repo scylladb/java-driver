@@ -749,6 +749,20 @@ class ReleaseTests(unittest.TestCase):
                 with self.subTest(case=case), self.assertRaisesRegex(guard.Unsafe, message):
                     guard.check_policy(root)
 
+    def test_unpinned_central_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / ".github", root / ".github")
+            pom = (ROOT / "pom.xml").read_text()
+            removed, count = CENTRAL_VERSION.subn(
+                lambda match: match[1].rsplit("<version>", 1)[0], pom)
+            self.assertEqual(count, 1)
+            for case, text in (("missing", removed), ("empty", with_central_version(pom, ""))):
+                (root / "pom.xml").write_text(text)
+                with self.subTest(case=case), self.assertRaisesRegex(
+                        guard.Unsafe, "pin Central publishing"):
+                    guard.check_policy(root)
+
     def test_disabled_gpg_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
