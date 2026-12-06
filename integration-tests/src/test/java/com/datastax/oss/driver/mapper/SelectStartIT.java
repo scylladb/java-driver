@@ -29,9 +29,12 @@ import com.datastax.oss.driver.api.mapper.annotations.CqlName;
 import com.datastax.oss.driver.api.mapper.annotations.Entity;
 import com.datastax.oss.driver.api.mapper.annotations.PartitionKey;
 import com.datastax.oss.driver.api.querybuilder.select.Select;
+import com.datastax.oss.driver.categories.ParallelizableTests;
 import java.util.Optional;
 import org.junit.Test;
+import org.junit.experimental.categories.Category;
 
+@Category(ParallelizableTests.class)
 public class SelectStartIT {
 
   @Test
