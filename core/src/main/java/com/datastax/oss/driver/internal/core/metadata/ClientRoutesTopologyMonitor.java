@@ -70,12 +70,6 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   /** Maximum number of CAS attempts when acquiring the in-flight refresh slot. */
   private static final int MAX_CAS_ATTEMPTS = 30;
 
-  /** Initial backoff delay (in milliseconds) between CAS retry attempts. */
-  private static final long BACKOFF_START_MS = 100;
-
-  /** Maximum backoff delay (in milliseconds) between CAS retry attempts. */
-  private static final long BACKOFF_MAX_MS = 60_000;
-
   /**
    * Number of consecutive empty full-refresh results before clearing the cache. This guards against
    * stale routes being served indefinitely after legitimate route removal.
@@ -272,11 +266,8 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
       @Nullable List<String> queryConnectionIds, @Nullable List<String> eventHostIds) {
     RefreshFuture sentinel = new RefreshFuture();
 
-    // Try to acquire the in-flight slot via CAS with exponential backoff.
-    // The contention window is tiny (nanoseconds between CAS and get()), so this loop
-    // almost never exceeds a single attempt. The backoff is a safety net to avoid
-    // spinning under pathological contention.
-    long backoffMs = BACKOFF_START_MS;
+    // Retry a concurrent slot release without blocking the calling event loop.
+    // The attempt limit bounds work under pathological contention.
     for (int attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       if (inFlightRefresh.compareAndSet(null, sentinel)) {
         return executeRefresh(sentinel, queryConnectionIds, eventHostIds);
@@ -298,15 +289,11 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
         LOG.debug("[{}] Client routes refresh in progress, request queued", logPrefix);
         return existing;
       }
-      // Slot was cleared between CAS and get(); back off before retrying.
-      try {
-        Thread.sleep(backoffMs);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        LOG.debug("[{}] Client routes refresh interrupted during backoff", logPrefix);
+      // Slot was cleared between CAS and get(); preserve interruption abandonment.
+      if (Thread.currentThread().isInterrupted()) {
+        LOG.debug("[{}] Client routes refresh interrupted during retry", logPrefix);
         return CompletableFuture.completedFuture(null);
       }
-      backoffMs = Math.min(backoffMs * 2, BACKOFF_MAX_MS);
     }
     limitedLogger.warn(
         "[{}] Client routes refresh dropped: CAS contention after {} attempts",
