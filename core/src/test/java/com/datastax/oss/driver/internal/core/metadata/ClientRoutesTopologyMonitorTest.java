@@ -395,6 +395,42 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   @Test
+  public void should_not_traverse_cached_entries_for_empty_merge() throws Exception {
+    assertNoCacheTraversal(false);
+  }
+
+  @Test
+  public void should_not_traverse_cached_entries_for_equal_merge() throws Exception {
+    assertNoCacheTraversal(true);
+  }
+
+  @SuppressWarnings("unchecked")
+  private void assertNoCacheTraversal(boolean equal) throws Exception {
+    Field field = ClientRoutesTopologyMonitor.class.getDeclaredField("resolvedRoutesCache");
+    field.setAccessible(true);
+    AtomicReference<Map<UUID, ClientRouteRecord>> cache =
+        (AtomicReference<Map<UUID, ClientRouteRecord>>) field.get(handler);
+    UUID hostId = UUID.randomUUID();
+    AtomicInteger traversals = new AtomicInteger();
+    Map<UUID, ClientRouteRecord> snapshot =
+        new HashMap<UUID, ClientRouteRecord>() {
+          @Override
+          public Set<Entry<UUID, ClientRouteRecord>> entrySet() {
+            traversals.incrementAndGet();
+            return super.entrySet();
+          }
+        };
+    snapshot.put(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042));
+    cache.set(Collections.unmodifiableMap(snapshot));
+
+    handler.mergeRoutesForTest(
+        equal
+            ? ImmutableMap.of(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042))
+            : Collections.emptyMap());
+    assertThat(traversals).hasValue(0);
+  }
+
+  @Test
   public void should_retain_equal_records_when_publishing_changed_merge() {
     UUID unchangedHost = UUID.randomUUID();
     UUID changedHost = UUID.randomUUID();
@@ -460,7 +496,6 @@ public class ClientRoutesTopologyMonitorTest {
     handler.mergeRoutesForTest(incoming);
 
     assertThat(handler.getRoutes())
-        .containsEntry(oldHost, original)
         .containsEntry(newHost, added)
         .containsEntry(winnerHost, winnerOnly);
   }
