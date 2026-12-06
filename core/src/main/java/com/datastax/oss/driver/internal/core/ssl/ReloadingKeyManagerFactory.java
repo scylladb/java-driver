@@ -160,7 +160,7 @@ public class ReloadingKeyManagerFactory extends KeyManagerFactory implements Aut
 
     final byte[] keyStoreBytes = Files.readAllBytes(keystorePath);
     final byte[] newDigest = digest(keyStoreBytes);
-    if (lastDigest != null && Arrays.equals(lastDigest, digest(keyStoreBytes))) {
+    if (lastDigest != null && Arrays.equals(lastDigest, newDigest)) {
       logger.debug("KeyStore file content has not changed; skipping update");
       return;
     }
