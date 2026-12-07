@@ -431,6 +431,8 @@ public class DefaultTokenMapTest {
     ListAppender<ILoggingEvent> appender = new ListAppender<>();
     appender.start();
     logger.addAppender(appender);
+    Level initialLogLevel = logger.getLevel();
+    logger.setLevel(Level.WARN);
 
     try {
       // When
@@ -455,6 +457,7 @@ public class DefaultTokenMapTest {
                   "claimed by %s, using %s", ImmutableList.of(node3, node2, node1), node1));
     } finally {
       logger.detachAppender(appender);
+      logger.setLevel(initialLogLevel);
     }
   }
 
