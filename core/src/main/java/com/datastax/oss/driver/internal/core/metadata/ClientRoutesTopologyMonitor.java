@@ -439,6 +439,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
                   // the cache by (connection_id, host_id) is what would let this sweep narrow
                   // to what the event actually named -- #1063.
                   Set<UUID> queriedHostIds = new HashSet<>();
+                  Set<UUID> deletedHostIds = new LinkedHashSet<>();
                   for (String hostIdStr : eventHostIds) {
                     UUID hostId;
                     try {
@@ -453,9 +454,10 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
                     }
                     queriedHostIds.add(hostId);
                     if (!keepableHostIds.contains(hostId)) {
-                      removeRoute(hostId);
+                      deletedHostIds.add(hostId);
                     }
                   }
+                  removeRoutes(deletedHostIds);
                   recordCarryOvers(resolvedRoutesCache.get(), newRoutes, queriedHostIds);
                   LOG.debug(
                       "[{}] Merged {} client routes (targeted refresh)",
@@ -1014,6 +1016,45 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     }
     limitedLogger.warn(
         "[{}] Failed to update client routes cache after 10 CAS attempts", logPrefix);
+  }
+
+  /**
+   * Removes every route in {@code hostIds} from the cache with a single copy of it, instead of one
+   * copy per host as calling {@link #removeRoute} in a loop would. Uses the same CAS loop as {@link
+   * #mergeRoutes}: on collision the removal is reapplied to whatever won. If every attempt
+   * collides, falls back to removing the hosts one at a time.
+   */
+  void removeRoutes(Set<UUID> hostIds) {
+    if (hostIds.isEmpty()) {
+      return;
+    }
+    for (int attempt = 0; attempt < 10; attempt++) {
+      Map<UUID, ClientRouteRecord> current = resolvedRoutesCache.get();
+      Map<UUID, ClientRouteRecord> candidate = null;
+      List<UUID> removed = null;
+      for (UUID hostId : hostIds) {
+        if (current.containsKey(hostId)) {
+          if (candidate == null) {
+            candidate = new HashMap<>(current);
+            removed = new ArrayList<>();
+          }
+          candidate.remove(hostId);
+          removed.add(hostId);
+        }
+      }
+      if (candidate == null) {
+        return; // none cached -- keep the current map
+      }
+      if (resolvedRoutesCache.compareAndSet(current, Collections.unmodifiableMap(candidate))) {
+        for (UUID hostId : removed) {
+          LOG.debug("[{}] Removed stale client route for host_id={}", logPrefix, hostId);
+        }
+        return;
+      }
+    }
+    for (UUID hostId : hostIds) {
+      removeRoute(hostId);
+    }
   }
 
   /**
