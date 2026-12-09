@@ -9,7 +9,8 @@
             "com\\.datastax\\.(oss|dse)\\.driver\\.internal(\\..+)?",
             "com\\.datastax\\.oss\\.driver\\.shaded(\\..+)?",
             "org\\.assertj(\\..+)?",
-            "reactor\\.blockhound(\\..+)?"
+            "reactor\\.blockhound(\\..+)?",
+            "org\\.apache\\.tinkerpop(\\..+)?"
           ]
         }
       },
