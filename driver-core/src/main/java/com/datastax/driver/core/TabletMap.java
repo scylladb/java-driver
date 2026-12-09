@@ -248,6 +248,19 @@ public class TabletMap {
     }
 
     @Override
+    public boolean equals(Object o) {
+      if (this == o) return true;
+      if (o == null || getClass() != o.getClass()) return false;
+      HostShardPair that = (HostShardPair) o;
+      return shard == that.shard && Objects.equals(host, that.host);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(host, shard);
+    }
+
+    @Override
     public String toString() {
       return "HostShardPair{" + "host=" + host + ", shard=" + shard + '}';
     }
