@@ -131,7 +131,7 @@ public class MapExtensionReaderTest {
 
   @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
   public void should_fail_on_duplicate_keys() {
-    // Pins current behaviour (#1174): duplicate keys escape from ImmutableMap.Builder.build()
+    // Duplicate keys are rejected by ImmutableMap.Builder.build(); the parser does not dedupe them
     new MapExtensionReader(encode("k", "v1", "k", "v2")).parse();
   }
 

@@ -471,6 +471,10 @@ public class TableOptionsMetadata {
   /**
    * Returns whether or not Scylla change data capture is enabled for this table.
    *
+   * <p>Returns {@code false} if the CDC extension is absent, and also if it is present but
+   * malformed: malformed map extensions are skipped, so they are indistinguishable from absent ones
+   * here.
+   *
    * @return whether or not Scylla change data capture is enabled for this table.
    */
   public boolean isScyllaCDC() {
@@ -478,26 +482,33 @@ public class TableOptionsMetadata {
   }
 
   /**
-   * Returns the options of Scylla Change Data Capture (CDC) for this table or @{code null} if CDC
+   * Returns the options of Scylla Change Data Capture (CDC) for this table or {@code null} if CDC
    * is disabled on this table.
+   *
+   * <p>Returns {@code null} also if the CDC extension is present but malformed: malformed map
+   * extensions are skipped, so they are indistinguishable from absent ones here.
    *
    * @see <a href="https://docs.scylladb.com/using-scylla/cdc/#cdc-parameters">Scylla CDC
    *     Parameters</a>
-   * @return the options of Scylla Change Data Capture (CDC) for this table or @{code null} if CDC
-   *     is disabled on this table.
+   * @return the options of Scylla Change Data Capture (CDC) for this table or {@code null} if CDC
+   *     is disabled on this table, or if the CDC extension is present but malformed.
    */
   public Map<String, String> getScyllaCDCOptions() {
     return mapExtensions.get(SCYLLA_CDC_EXTENSION);
   }
 
   /**
-   * Returns the options of Scylla Encryption at Rest for this table or @{code null} if Scylla
+   * Returns the options of Scylla Encryption at Rest for this table or {@code null} if Scylla
    * Encryption at Rest is disabled on this table.
+   *
+   * <p>Returns {@code null} also if the encryption extension is present but malformed: malformed
+   * map extensions are skipped, so they are indistinguishable from absent ones here.
    *
    * @see <a href="https://docs.scylladb.com/operating-scylla/security/encryption-at-rest/">Scylla
    *     Encryption at Rest</a>
-   * @return the options of Scylla Encryption at Rest for this table or @{code null} if Scylla
-   *     Encryption at Rest is disabled on this table.
+   * @return the options of Scylla Encryption at Rest for this table or {@code null} if Scylla
+   *     Encryption at Rest is disabled on this table, or if the encryption extension is present but
+   *     malformed.
    */
   public Map<String, String> getScyllaEncryptionOptions() {
     return mapExtensions.get(SCYLLA_ENCRYPTION_OPTIONS_EXTENSION);
