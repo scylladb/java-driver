@@ -194,7 +194,7 @@ public class IndexMetadata {
     String indexName = Metadata.quoteIfNecessary(this.name);
     return isCustomIndex()
         ? String.format(
-            "CREATE CUSTOM INDEX %s ON %s.%s (%s) USING '%s' %s;",
+            "CREATE CUSTOM INDEX %s ON %s.%s (%s) USING %s %s;",
             indexName,
             keyspaceName,
             tableName,
