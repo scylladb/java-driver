@@ -10,6 +10,18 @@ import signing
 import target
 
 
+# Every 3.x Release opens with the README's policy and routes readers to 4.x; a PR title in
+# the generated list shows in one Release only. gh joins the two with a single newline.
+DEPRECATION_NOTICE = (
+    '**Scylla Java Driver 3.x is deprecated:** critical fixes only from January 1, 2027, '
+    'end of life Q2 2027. From January 1, 2027, the 3.x line takes only critical bug fixes and '
+    'security fixes, released as patch versions. It gets no new minor versions and no further '
+    'merges from the upstream driver. For new projects and active development, please migrate to '
+    '[Scylla Java Driver 4.x](https://github.com/scylladb/java-driver/tree/scylla-4.x) '
+    '([migration guide](https://java-driver.docs.scylladb.com/stable/upgrade_guide/from_3x/)).\n'
+)
+
+
 class Invalid(ValueError):
     pass
 
@@ -74,6 +86,7 @@ def publish():
         since = target.git('describe', '--tags', '--abbrev=0', '--match', f'{major}.*.*.*', version + '^')
         gh('release', 'create', version, '--repo', 'github.com/' + repository,
            '--verify-tag', '--generate-notes', '--notes-start-tag', since,
+           *(('--notes', DEPRECATION_NOTICE) if major == '3' else ()),
            '--latest' if major == '4' else '--latest=false')
         existing = release(repository, version)
     # Accept a matching immutable release on recovery without editing it. Refuse
