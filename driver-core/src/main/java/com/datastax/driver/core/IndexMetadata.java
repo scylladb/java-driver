@@ -195,7 +195,12 @@ public class IndexMetadata {
     return isCustomIndex()
         ? String.format(
             "CREATE CUSTOM INDEX %s ON %s.%s (%s) USING '%s' %s;",
-            indexName, keyspaceName, tableName, getTarget(), getIndexClassName(), getOptionsAsCql())
+            indexName,
+            keyspaceName,
+            tableName,
+            getTarget(),
+            ParseUtils.quote(getIndexClassName()),
+            getOptionsAsCql())
         : String.format(
             "CREATE INDEX %s ON %s.%s (%s);", indexName, keyspaceName, tableName, getTarget());
   }
@@ -223,7 +228,10 @@ public class IndexMetadata {
     Iterator<Map.Entry<String, String>> it = filtered.iterator();
     while (it.hasNext()) {
       Map.Entry<String, String> option = it.next();
-      builder.append(String.format("'%s' : '%s'", option.getKey(), option.getValue()));
+      builder
+          .append(ParseUtils.quote(option.getKey()))
+          .append(" : ")
+          .append(ParseUtils.quote(option.getValue()));
       if (it.hasNext()) builder.append(", ");
     }
     builder.append("}");
