@@ -2,8 +2,11 @@
 
 [![Maven Central](https://img.shields.io/maven-central/v/com.scylladb/scylla-driver-core?versionPrefix=3.13.0)](https://central.sonatype.com/artifact/com.scylladb/scylla-driver-core) [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-> **Deprecation Notice:** Scylla Java Driver 3.x is now **deprecated** and has
-> entered **maintenance mode**. Only critical bug fixes will be accepted.
+> **Deprecation Notice:** Scylla Java Driver 3.x is **deprecated** and in **maintenance mode**:
+> **critical fixes only from January 1, 2027, end of life Q2 2027.** From January 1, 2027, the
+> 3.x line takes only critical bug fixes and security fixes, released as patch versions. It gets
+> no new minor versions and no further merges from the upstream driver. After end of life, 3.x
+> gets no further fixes or releases.
 > For new projects and active development, please migrate to
 > [Scylla Java Driver 4.x](https://github.com/scylladb/java-driver/tree/scylla-4.x)
 > ([documentation](https://java-driver.docs.scylladb.com/stable/)).
