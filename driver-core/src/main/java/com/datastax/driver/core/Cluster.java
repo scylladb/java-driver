@@ -1628,6 +1628,7 @@ public class Cluster implements Closeable {
                 .withCodecRegistry(configuration.getCodecRegistry())
                 .withApplicationInfo(configuration.getApplicationInfo())
                 .withDriverConfigReporting(configuration.isDriverConfigReportingEnabled())
+                .withDefaultKeyspace(configuration.getDefaultKeyspace())
                 .build();
       } else {
         this.configuration = configuration;
