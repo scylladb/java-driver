@@ -391,10 +391,13 @@ public class KeyspaceMetadata {
     }
 
     sb.append("KEYSPACE ").append(Metadata.quoteIfNecessary(name)).append(" WITH ");
-    sb.append("REPLICATION = { 'class' : '").append(replication.get("class")).append('\'');
+    sb.append("REPLICATION = { 'class' : ").append(ParseUtils.quote(replication.get("class")));
     for (Map.Entry<String, String> entry : replication.entrySet()) {
       if (entry.getKey().equals("class")) continue;
-      sb.append(", '").append(entry.getKey()).append("': '").append(entry.getValue()).append('\'');
+      sb.append(", ")
+          .append(ParseUtils.quote(entry.getKey()))
+          .append(": ")
+          .append(ParseUtils.quote(entry.getValue()));
     }
     sb.append(" } AND DURABLE_WRITES = ").append(durableWrites);
     sb.append(';');
