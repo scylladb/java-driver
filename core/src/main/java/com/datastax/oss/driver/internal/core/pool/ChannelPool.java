@@ -755,10 +755,10 @@ public class ChannelPool implements AsyncAutoCloseable {
 
     private void onChannelCloseStarted(DriverChannel channel) {
       assert adminExecutor.inEventLoop();
-      // A channel already in the closing set was closed by reshard(), which has reported it
-      if (!isClosing && !closingChannels.contains(channel)) {
+      // reshard() and shrinkIfTooManyChannels() already dropped the channel from the live set
+      // and reported the close. A failed remove skips both of those paths.
+      if (!isClosing && removeChannel(channel)) {
         LOG.debug("[{}] Channel {} started graceful shutdown", logPrefix, channel);
-        removeChannel(channel);
         closingChannels.add(channel);
         eventBus.fire(ChannelEvent.channelClosed(node));
         reconnection.start();
