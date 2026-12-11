@@ -911,6 +911,54 @@ public class ControlConnectionTest extends ControlConnectionTestBase {
   }
 
   @Test
+  public void should_report_node_ignored_while_connecting_when_no_candidate_is_usable() {
+    should_report_node_dropped_while_connecting(
+        new DistanceEvent(NodeDistance.IGNORED, node1), "ignored");
+  }
+
+  @Test
+  public void should_report_node_removed_while_connecting_when_no_candidate_is_usable() {
+    should_report_node_dropped_while_connecting(NodeStateEvent.removed(node1), "removed");
+  }
+
+  @Test
+  public void should_report_node_forced_down_while_connecting_when_no_candidate_is_usable() {
+    should_report_node_dropped_while_connecting(
+        NodeStateEvent.changed(NodeState.UP, NodeState.FORCED_DOWN, node1), "forced down");
+  }
+
+  private void should_report_node_dropped_while_connecting(Object event, String reason) {
+    DriverChannel channel1 = newMockDriverChannel(1);
+    CompletableFuture<DriverChannel> channel1Future = new CompletableFuture<>();
+    MockChannelFactoryHelper factoryHelper =
+        MockChannelFactoryHelper.builder(channelFactory).pending(node1, channel1Future).build();
+    mockQueryPlan(node1);
+
+    CompletionStage<Void> initFuture = controlConnection.init(false, false, false);
+    factoryHelper.waitForCall(node1);
+    eventBus.fire(event);
+    channel1Future.complete(channel1);
+
+    assertThatStage(initFuture)
+        .isFailed(
+            error -> {
+              assertThat(error).isInstanceOf(AllNodesFailedException.class);
+              AllNodesFailedException allFailed = (AllNodesFailedException) error;
+              assertThat(allFailed.getAllErrors()).containsOnlyKeys(node1);
+              // "ignored" / "removed" / "forced down" also appear in the post-resolve drop
+              // message. "while connecting" is only on the pre-adopt branches.
+              assertThat(allFailed.getAllErrors().get(node1))
+                  .allSatisfy(
+                      cause ->
+                          assertThat(cause)
+                              .hasMessageContaining(reason)
+                              .hasMessageContaining("while connecting"));
+            });
+    verify(channel1, VERIFY_TIMEOUT).forceClose();
+    factoryHelper.verifyNoMoreCalls();
+  }
+
+  @Test
   public void should_report_dropped_node_in_failure_when_no_candidate_is_usable() {
     // One contact point in the plan, and the node behind it turns out to be ignored, so there is
     // nothing left to try. The failure has to name it: an operator otherwise sees the control
