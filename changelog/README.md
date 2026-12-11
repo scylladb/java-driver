@@ -29,6 +29,7 @@ under the License.
 - [bug] #1192: Ignore out-of-range SCYLLA_NR_SHARDS and SCYLLA_SHARD instead of failing pool init
 - [bug] #1299: CCMBridge.updateConfig runs one ccm updateconf for the whole map
 - [bug] #1177: QueryOptions equals and hashCode include the three Scylla-only options
+- [bug] #1179: Keep Configuration.withDefaultKeyspace when the Cluster rebuilds its configuration
 
 ### 3.13.0
 - [bug] #1178: Use the CDC partitioner for case-sensitive keyspace and table names
