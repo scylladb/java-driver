@@ -945,8 +945,14 @@ public class ControlConnectionTest extends ControlConnectionTestBase {
               assertThat(error).isInstanceOf(AllNodesFailedException.class);
               AllNodesFailedException allFailed = (AllNodesFailedException) error;
               assertThat(allFailed.getAllErrors()).containsOnlyKeys(node1);
+              // "ignored" / "removed" / "forced down" also appear in the post-resolve drop
+              // message. "while connecting" is only on the pre-adopt branches.
               assertThat(allFailed.getAllErrors().get(node1))
-                  .allSatisfy(cause -> assertThat(cause).hasMessageContaining(reason));
+                  .allSatisfy(
+                      cause ->
+                          assertThat(cause)
+                              .hasMessageContaining(reason)
+                              .hasMessageContaining("while connecting"));
             });
     verify(channel1, VERIFY_TIMEOUT).forceClose();
     factoryHelper.verifyNoMoreCalls();
