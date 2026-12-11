@@ -259,7 +259,7 @@ public class CqlRequestHandler implements Throttled {
         // explicit message
         result.completeExceptionally(
             "cannot be started once stopped".equals(e.getMessage())
-                ? new SessionClosedException("Session is closed")
+                ? new SessionClosedException()
                 : e);
       }
     }

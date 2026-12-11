@@ -108,7 +108,7 @@ public class DefaultSession implements CqlSession {
   @NonNull
   public Throwable queryPlanExhaustedError(@Nullable List<Map.Entry<Node, Throwable>> errors) {
     if ((errors == null || errors.isEmpty()) && (isClosing() || isClosed())) {
-      return new SessionClosedException("Session is closed");
+      return new SessionClosedException();
     }
     return AllNodesFailedException.fromErrors(errors);
   }
@@ -254,8 +254,8 @@ public class DefaultSession implements CqlSession {
       @NonNull RequestT request, @NonNull GenericType<ResultT> resultType) {
     RequestProcessor<RequestT, ResultT> processor =
         processorRegistry.processorFor(request, resultType);
-    return isClosed()
-        ? processor.newFailure(new SessionClosedException("Session is closed"))
+    return (isClosed() || isClosing())
+        ? processor.newFailure(new SessionClosedException())
         : processor.process(request, this, context, logPrefix);
   }
 
