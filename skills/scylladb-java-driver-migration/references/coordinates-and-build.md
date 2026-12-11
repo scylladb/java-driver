@@ -9,7 +9,9 @@ users](https://java-driver.docs.scylladb.com/stable/upgrade_guide/from_3x/index.
 table in the migration guide maps each `com.scylladb` 3.x artifact to its 4.x replacement. In
 addition:
 
-- Add `com.scylladb:java-driver-query-builder` only if the code uses `QueryBuilder`.
+- Add `com.scylladb:java-driver-query-builder` only if the code uses `QueryBuilder`. Code that
+  builds only fixed queries can use CQL strings instead; see [Query
+  Builder](statements-and-results.md#query-builder).
 - For `scylla-driver-extras`, add nothing: most of its codecs are in `java-driver-core` as
   `ExtraTypeCodecs`; see [types-and-codecs](types-and-codecs.md).
 - DataStax 3.x, `com.datastax.cassandra:cassandra-driver-core`, also moves to
@@ -156,6 +158,9 @@ the newer one; Maven resolves the one from the driver declared first. With metri
 Add `withoutJMXReporting()` to the 3.x `Cluster.builder()` (or `withoutMetrics()`, if the
 application does not read 3.x metrics) and keep it until step 8 deletes the `Cluster`. With its
 default settings, where metrics are off, a 4.x session starts with either metrics-core version.
+
+When the 4.x code goes into a new module next to the 3.x code (see SKILL.md), this applies only when
+both modules can share one runtime classpath; otherwise leave the 3.x `Cluster` as it is.
 
 `withoutJMXReporting()` removes the 3.x driver's MBeans. If monitoring or tests read them, tell the
 user. To keep them, add `io.dropwizard.metrics:metrics-jmx` and start a reporter, as the 3.x
