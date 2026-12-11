@@ -30,19 +30,28 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.DriverTimeoutException;
+import com.datastax.oss.driver.api.core.RequestThrottlingException;
 import com.datastax.oss.driver.api.core.cql.PrepareRequest;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
 import com.datastax.oss.driver.api.core.metadata.Node;
 import com.datastax.oss.driver.api.core.session.throttling.RequestThrottler;
+import com.datastax.oss.driver.api.core.session.throttling.Throttled;
 import com.datastax.oss.driver.api.core.type.DataTypes;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import com.datastax.oss.driver.internal.core.type.UserDefinedTypeBuilder;
+import com.datastax.oss.driver.internal.core.util.concurrent.CompletableFutures;
 import com.datastax.oss.driver.shaded.guava.common.cache.Cache;
+import com.datastax.oss.driver.shaded.guava.common.cache.RemovalCause;
+import com.datastax.oss.driver.shaded.guava.common.cache.RemovalListener;
 import io.netty.util.Timeout;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Before;
 import org.junit.Test;
@@ -360,6 +369,199 @@ public class CqlPrepareAsyncProcessorTest {
   }
 
   @Test
+  public void should_start_new_prepare_when_retried_from_failure_callback() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      List<Throttled> registered = captureRegistrations(harness);
+      AtomicReference<CompletionStage<PreparedStatement>> retry = new AtomicReference<>();
+
+      CompletionStage<PreparedStatement> first =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+      first.whenComplete(
+          (ps, error) -> {
+            if (error != null) {
+              retry.set(
+                  processor.process(request, harness.getSession(), harness.getContext(), "test"));
+            }
+          });
+      RequestThrottlingException failure = new RequestThrottlingException("first attempt failed");
+      registered.get(0).onThrottleFailure(failure);
+
+      assertThatStage(first).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThat(registered).hasSize(2);
+      assertThatStage(retry.get()).isNotDone();
+      assertThatStage(cache.getIfPresent(request)).isNotDone();
+    }
+  }
+
+  @Test
+  public void should_start_new_prepare_when_joined_caller_retries_from_failure_callback() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      List<Throttled> registered = captureRegistrations(harness);
+      AtomicReference<CompletionStage<PreparedStatement>> retry = new AtomicReference<>();
+
+      CompletionStage<PreparedStatement> first =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+      CompletionStage<PreparedStatement> joined =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+      joined.whenComplete(
+          (ps, error) -> {
+            if (error != null) {
+              retry.set(
+                  processor.process(request, harness.getSession(), harness.getContext(), "test"));
+            }
+          });
+      RequestThrottlingException failure = new RequestThrottlingException("first attempt failed");
+      registered.get(0).onThrottleFailure(failure);
+
+      assertThatStage(first).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThatStage(joined).isFailed(error -> assertThat(error).isSameAs(failure));
+      assertThat(registered).hasSize(2);
+      assertThatStage(retry.get()).isNotDone();
+      assertThatStage(cache.getIfPresent(request)).isNotDone();
+    }
+  }
+
+  @Test
+  public void should_start_new_prepare_when_waiter_retries_after_construction_failure() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      RequestThrottler throttler = mock(RequestThrottler.class);
+      IllegalStateException failure = new IllegalStateException("construction failed");
+      AtomicReference<CompletionStage<PreparedStatement>> waiter = new AtomicReference<>();
+      AtomicReference<CompletionStage<PreparedStatement>> retry = new AtomicReference<>();
+      doAnswer(
+              invocation -> {
+                CompletionStage<PreparedStatement> joined =
+                    processor.process(request, harness.getSession(), harness.getContext(), "test");
+                joined.whenComplete(
+                    (ps, error) -> {
+                      if (error != null) {
+                        retry.set(
+                            processor.process(
+                                request, harness.getSession(), harness.getContext(), "test"));
+                      }
+                    });
+                waiter.set(joined);
+                throw failure;
+              })
+          .doReturn(throttler)
+          .when(harness.getContext())
+          .getRequestThrottler();
+
+      assertThatThrownBy(
+              () -> processor.process(request, harness.getSession(), harness.getContext(), "test"))
+          .isSameAs(failure);
+
+      assertThatStage(waiter.get()).isFailed(error -> assertThat(error).isSameAs(failure));
+      verify(throttler, times(1)).register(any());
+      assertThatStage(retry.get()).isNotDone();
+      assertThatStage(cache.getIfPresent(request)).isNotDone();
+    }
+  }
+
+  @Test
+  public void should_replace_failed_cached_future_with_new_prepare() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      List<Throttled> registered = captureRegistrations(harness);
+      CompletableFuture<PreparedStatement> failed = new CompletableFuture<>();
+      failed.completeExceptionally(new RuntimeException("previous attempt failed"));
+      cache.put(request, failed);
+
+      CompletionStage<PreparedStatement> result =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThat(registered).hasSize(1);
+      assertThatStage(result).isNotDone();
+      CompletableFuture<PreparedStatement> replacement = cache.getIfPresent(request);
+      assertThat(replacement).isNotSameAs(failed);
+      assertThatStage(replacement).isNotDone();
+    }
+  }
+
+  @Test
+  public void should_replace_failed_future_cached_by_another_caller_with_new_prepare() {
+    PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+    CompletableFuture<PreparedStatement> first =
+        CompletableFutures.failedFuture(new RuntimeException("first attempt failed"));
+    CompletableFuture<PreparedStatement> second =
+        CompletableFutures.failedFuture(new RuntimeException("second attempt failed"));
+    AtomicBoolean replaced = new AtomicBoolean();
+    // Another caller caches its own failed attempt as soon as the first one is evicted.
+    RemovalListener<Object, Object> listener =
+        notification -> {
+          if (notification.getCause() == RemovalCause.EXPLICIT
+              && notification.getValue() == first
+              && replaced.compareAndSet(false, true)) {
+            cache.put(request, second);
+          }
+        };
+    processor =
+        new CqlPrepareAsyncProcessor(
+            Optional.empty(), builder -> builder.weakValues().removalListener(listener));
+    cache = processor.getCache();
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      List<Throttled> registered = captureRegistrations(harness);
+      cache.put(request, first);
+
+      CompletionStage<PreparedStatement> result =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThat(replaced).isTrue();
+      assertThat(registered).hasSize(1);
+      assertThatStage(result).isNotDone();
+      assertThatStage(cache.getIfPresent(request)).isNotDone();
+    }
+  }
+
+  @Test
+  public void should_join_pending_prepare_cached_by_another_caller_before_eviction() {
+    // The first check runs between process()'s lookup and cache.get.
+    assertJoinsPendingPrepareCachedAtCheck(1);
+  }
+
+  @Test
+  public void should_not_evict_pending_prepare_cached_by_another_caller_during_eviction() {
+    // The second check is the loop's, between cache.get and the removal.
+    assertJoinsPendingPrepareCachedAtCheck(2);
+  }
+
+  private void assertJoinsPendingPrepareCachedAtCheck(int replaceAtCheck) {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+      List<Throttled> registered = captureRegistrations(harness);
+      PreparedStatement ps = mock(PreparedStatement.class);
+      CompletableFuture<PreparedStatement> pending = new CompletableFuture<>();
+      AtomicInteger checks = new AtomicInteger();
+      // Another caller replaces the failed entry with its pending attempt while process() checks
+      // it: the call must join that attempt, not evict it and send a second prepare.
+      CompletableFuture<PreparedStatement> failed =
+          new CompletableFuture<PreparedStatement>() {
+            @Override
+            public boolean isCompletedExceptionally() {
+              if (checks.incrementAndGet() == replaceAtCheck) {
+                cache.put(request, pending);
+              }
+              return super.isCompletedExceptionally();
+            }
+          };
+      failed.completeExceptionally(new RuntimeException("previous attempt failed"));
+      cache.put(request, failed);
+
+      CompletionStage<PreparedStatement> result =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThat(checks).hasValue(replaceAtCheck);
+      assertThat(registered).isEmpty();
+      assertThat(cache.getIfPresent(request)).isNotSameAs(failed).isSameAs(pending);
+      pending.complete(ps);
+      assertThatStage(result).isSuccess(statement -> assertThat(statement).isSameAs(ps));
+    }
+  }
+
+  @Test
   public void should_match_udt_by_name_when_field_definitions_differ() {
     UserDefinedType oldType =
         new UserDefinedTypeBuilder("ks", "test_type_2")
@@ -375,5 +577,19 @@ public class CqlPrepareAsyncProcessorTest {
 
     assertThat(CqlPrepareAsyncProcessor.typeMatches(oldType, DataTypes.listOf(resultType)))
         .isTrue();
+  }
+
+  private static List<Throttled> captureRegistrations(RequestHandlerTestHarness harness) {
+    RequestThrottler throttler = mock(RequestThrottler.class);
+    when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+    List<Throttled> registered = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              registered.add(invocation.getArgument(0));
+              return null;
+            })
+        .when(throttler)
+        .register(any());
+    return registered;
   }
 }

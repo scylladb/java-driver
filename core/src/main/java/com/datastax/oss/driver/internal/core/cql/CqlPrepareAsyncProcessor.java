@@ -152,9 +152,16 @@ public class CqlPrepareAsyncProcessor
 
     try {
       CompletableFuture<PreparedStatement> result = cache.getIfPresent(request);
-      if (result == null) {
+      if (result == null || result.isCompletedExceptionally()) {
         CompletableFuture<PreparedStatement> mine = new CompletableFuture<>();
         result = cache.get(request, () -> mine);
+        // A failure callback can run before the eviction callback below, so a retry started from
+        // one can still find the failed future: evict it by identity and start a new attempt.
+        // Repeat, since another caller's failed attempt may have replaced it in the meantime.
+        while (result != mine && result.isCompletedExceptionally()) {
+          cache.asMap().remove(request, result);
+          result = cache.get(request, () -> mine);
+        }
         if (result == mine) {
           mine.whenComplete(
               (preparedStatement, error) -> {
