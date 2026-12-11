@@ -106,9 +106,8 @@ public class DefaultSession implements CqlSession {
    * (scylladb/java-driver#846); otherwise delegates to {@link AllNodesFailedException#fromErrors}.
    */
   @NonNull
-  public static Throwable queryPlanExhaustedError(
-      @NonNull DefaultSession session, @Nullable List<Map.Entry<Node, Throwable>> errors) {
-    if ((errors == null || errors.isEmpty()) && (session.isClosing() || session.isClosed())) {
+  public Throwable queryPlanExhaustedError(@Nullable List<Map.Entry<Node, Throwable>> errors) {
+    if ((errors == null || errors.isEmpty()) && (isClosing() || isClosed())) {
       return new SessionClosedException("Session is closed");
     }
     return AllNodesFailedException.fromErrors(errors);
