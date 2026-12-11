@@ -418,6 +418,70 @@ public class DefaultTokenMapTest {
   }
 
   @Test
+  public void should_pick_lowest_host_id_when_both_claimants_are_up() {
+    // Given two UP pairs. Each pair shares one token, so a second duplicate exists.
+    DefaultNode low1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode high1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode low2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    DefaultNode high2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    when(low1.getState()).thenReturn(NodeState.UP);
+    when(high1.getState()).thenReturn(NodeState.UP);
+    when(low2.getState()).thenReturn(NodeState.UP);
+    when(high2.getState()).thenReturn(NodeState.UP);
+    when(low1.getHostId()).thenReturn(new UUID(0, 1));
+    when(high1.getHostId()).thenReturn(new UUID(0, 2));
+    when(low2.getHostId()).thenReturn(new UUID(0, 3));
+    when(high2.getHostId()).thenReturn(new UUID(0, 4));
+    List<KeyspaceMetadata> keyspaces = ImmutableList.of(mockKeyspace(KS1, REPLICATE_ON_DC1));
+    Logger logger = (Logger) LoggerFactory.getLogger(DefaultTokenMap.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    Level initialLogLevel = logger.getLevel();
+    logger.setLevel(Level.WARN);
+
+    try {
+      // TOKEN1's pair first, then TOKEN2's pair. Reversed below.
+      for (boolean token1First : new boolean[] {true, false}) {
+        appender.list.clear();
+        List<Node> nodes =
+            token1First
+                ? ImmutableList.<Node>of(low1, high1, low2, high2)
+                : ImmutableList.<Node>of(high2, low2, high1, low1);
+        List<Node> firstClaimants =
+            token1First ? ImmutableList.of(low1, high1) : ImmutableList.of(high2, low2);
+        Node firstPrimary = token1First ? low1 : low2;
+        String firstToken = token1First ? TOKEN1 : TOKEN2;
+
+        // When
+        DefaultTokenMap tokenMap =
+            DefaultTokenMap.build(
+                nodes, keyspaces, TOKEN_FACTORY, replicationStrategyFactory, "test");
+
+        // Then: both UP, so the lower host id wins in either iteration order.
+        assertThat(tokenMap.getTokenRanges(low1)).containsExactly(range(TOKEN2, TOKEN1));
+        assertThat(tokenMap.getTokenRanges(low2)).containsExactly(RANGE12);
+        assertThat(tokenMap.getTokenRanges(high1)).isEmpty();
+        assertThat(tokenMap.getTokenRanges(high2)).isEmpty();
+        assertThat(tokenMap.getReplicasList(KS1, range(TOKEN2, TOKEN1))).containsExactly(low1);
+        assertThat(tokenMap.getReplicasList(KS1, RANGE12)).containsExactly(low2);
+        // The warning names only the first duplicated token, not the second pair.
+        assertThat(appender.list)
+            .filteredOn(event -> event.getLevel() == Level.WARN)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .singleElement()
+            .asString()
+            .contains("Found 2 duplicate token(s)")
+            .contains("token Murmur3Token(" + firstToken + ")")
+            .contains(String.format("claimed by %s, using %s", firstClaimants, firstPrimary));
+      }
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(initialLogLevel);
+    }
+  }
+
+  @Test
   public void should_report_final_primary_when_token_is_claimed_by_three_nodes() {
     // Given
     DefaultNode node1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
