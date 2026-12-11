@@ -400,7 +400,7 @@ shared cluster, but does not use the whole schema:
 
 ```
 datastax-java-driver {
-  // defaults to empty (= all keyspaces)
+  // defaults to all keyspaces except "system" and "system_*"
   advanced.metadata.schema.refreshed-keyspaces = [ "users", "products" ]
 }
 ```

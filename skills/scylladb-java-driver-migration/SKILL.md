@@ -52,11 +52,12 @@ and each class uses one of them.
    # build-files grep: also covers version catalogs and buildSrc
    grep -rnE 'scylla-driver-(core|mapping|extras)|cassandra-driver-(core|mapping|extras)' --include='pom.xml' --include='*.gradle' --include='*.gradle.kts' --include='*.toml' --include='*.sbt' --include='*.kt' .
    # Guava grep
-   grep -rlE 'import (static )?com\.google\.common\.' --include='*.java' --include='*.kt' --include='*.scala' .
+   grep -rlE 'import (static )?([^;]*,[[:space:]]*)?com\.google\.common\.((annotations|base|cache|collect|escape|eventbus|graph|hash|html|io|math|net|primitives|reflect|util|xml)([.;,[:space:]]|$)|[{_*])' --include='*.java' --include='*.kt' --include='*.scala' .
    ```
 
    3.x brought Guava in transitively; 4.x shades it, so the imports the Guava grep finds stop
-   compiling unless the build declares Guava itself.
+   compiling unless the build declares Guava itself. The grep lists Guava's own packages because
+   Flogger and Truth also use `com.google.common` but ship as separate artifacts.
 2. **Check the Java version.** 4.19.2.0 and later need Java 11 or newer. If the project builds with
    Java 8, stop and ask the user: move to Java 11+ (recommended), or target the 4.19.0.x line, the
    last one that runs on Java 8.
@@ -82,6 +83,15 @@ Steps 5 to 7 go one class at a time, and they are one unit for that class: move 
 `Session` to the `CqlSession` and port its statements, types, and mapper usage together, then build
 and test. Classes not yet ported keep using 3.x. If classes pass 3.x types to each other, such as a
 DAO that returns a `ResultSet` or `Row` to its caller, port them together as one unit.
+
+Some projects keep the 3.x code and add the 4.x code next to it, for example as a new module that
+users pick instead of the old one. Then the 3.x code stays as it is. Steps 2 to 4 apply to the new
+module: check its Java version, then add the 4.x dependencies and the `CqlSession` there. Add
+`withoutJMXReporting()` to the 3.x `Cluster` only if both modules can share one runtime classpath.
+The unit in steps 5 to 7 is a new 4.x class next to its 3.x original. Step 8 applies only when the
+project drops the 3.x code; until then, step 9's grep and dependency-tree checks cover the new
+module only, as [verification](references/verification.md#1-build-checks) describes. The compile and
+test checks still run on the whole project.
 
 ## Rules
 
@@ -122,8 +132,8 @@ DAO that returns a `ResultSet` or `Row` to its caller, port them together as one
   `build.sbt`.
 - [session-and-configuration](references/session-and-configuration.md) — `Cluster.builder()` options
   mapped to `CqlSession.builder()` and `application.conf`: contact points, local DC and rack,
-  credentials, TLS, policies, pooling, shard awareness. Consult when rewriting session setup or a
-  `Cluster.Builder` call.
+  credentials, TLS, policies, pooling, shard awareness, schema metadata. Consult when rewriting
+  session setup, a `Cluster.Builder` call, or code that reads `getMetadata()`.
 - [statements-and-results](references/statements-and-results.md) — Simple, bound and batch
   statements, paging, async execution with `CompletionStage`, exceptions. Consult when code calls
   `execute`, `executeAsync`, `prepare`, `bind`, or catches driver exceptions.
