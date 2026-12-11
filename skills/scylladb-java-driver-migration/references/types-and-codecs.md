@@ -66,6 +66,9 @@ types: a `timestamp` comes back as `Instant`, so a `(Date)` cast compiles and th
 | `cluster.getMetadata().getKeyspace(ks).getUserType("address")` | `session.getMetadata().getKeyspace(ks).flatMap(k -> k.getUserDefinedType("address"))`, which returns an `Optional` |
 | `cluster.getMetadata().newTupleType(DataType.cint(), DataType.text())` | `DataTypes.tupleOf(DataTypes.INT, DataTypes.TEXT)` |
 
+Schema metadata calls such as `usesTablets()` and `isScyllaCDC()` are in
+[Metadata](session-and-configuration.md#metadata).
+
 ## Custom Codecs
 
 In 4.x `TypeCodec` is an interface with `getJavaType()`, `getCqlType()`, `encode`, `decode`,
