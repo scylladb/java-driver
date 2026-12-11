@@ -21,9 +21,14 @@ import static com.datastax.oss.driver.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.datastax.oss.driver.api.core.CqlIdentifier;
 import com.datastax.oss.driver.api.core.DefaultProtocolVersion;
 import com.datastax.oss.driver.api.core.metadata.Node;
+import com.datastax.oss.driver.api.core.metadata.NodeState;
 import com.datastax.oss.driver.api.core.metadata.schema.KeyspaceMetadata;
 import com.datastax.oss.driver.api.core.metadata.token.Token;
 import com.datastax.oss.driver.api.core.metadata.token.TokenRange;
@@ -37,11 +42,13 @@ import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.slf4j.LoggerFactory;
 
 @RunWith(MockitoJUnitRunner.class)
 public class DefaultTokenMapTest {
@@ -357,6 +364,165 @@ public class DefaultTokenMapTest {
         .hasSize(2)
         .containsEntry(KS1, REPLICATE_ON_BOTH_DCS)
         .containsEntry(KS2, REPLICATE_ON_BOTH_DCS);
+  }
+
+  @Test
+  public void should_prefer_up_node_when_token_is_duplicated() {
+    // Given
+    DefaultNode ghost = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    DefaultNode node1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode node2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    when(ghost.getState()).thenReturn(NodeState.UNKNOWN);
+    when(node2.getState()).thenReturn(NodeState.UP);
+    List<KeyspaceMetadata> keyspaces = ImmutableList.of(mockKeyspace(KS1, REPLICATE_ON_DC1));
+
+    for (List<Node> nodes :
+        ImmutableList.of(
+            ImmutableList.<Node>of(ghost, node1, node2),
+            ImmutableList.<Node>of(node2, node1, ghost))) {
+      // When
+      DefaultTokenMap tokenMap =
+          DefaultTokenMap.build(
+              nodes, keyspaces, TOKEN_FACTORY, replicationStrategyFactory, "test");
+
+      // Then
+      assertThat(tokenMap.getTokenRanges()).containsExactly(RANGE12, range(TOKEN2, TOKEN1));
+      assertThat(tokenMap.getTokenRanges(node2)).containsExactly(RANGE12);
+      assertThat(tokenMap.getTokenRanges(ghost)).isEmpty();
+      assertThat(tokenMap.getReplicasList(KS1, RANGE12)).containsExactly(node2);
+    }
+  }
+
+  @Test
+  public void should_pick_lowest_host_id_when_duplicated_token_nodes_are_not_up() {
+    // Given
+    DefaultNode node1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode node2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    when(node1.getHostId()).thenReturn(new UUID(0, 1));
+    when(node2.getHostId()).thenReturn(new UUID(0, 2));
+    List<KeyspaceMetadata> keyspaces = ImmutableList.of(mockKeyspace(KS1, REPLICATE_ON_DC1));
+
+    for (List<Node> nodes :
+        ImmutableList.of(
+            ImmutableList.<Node>of(node1, node2), ImmutableList.<Node>of(node2, node1))) {
+      // When
+      DefaultTokenMap tokenMap =
+          DefaultTokenMap.build(
+              nodes, keyspaces, TOKEN_FACTORY, replicationStrategyFactory, "test");
+
+      // Then
+      assertThat(tokenMap.getTokenRanges(node1)).containsExactly(FULL_RING);
+      assertThat(tokenMap.getTokenRanges(node2)).isEmpty();
+      assertThat(tokenMap.getReplicasList(KS1, FULL_RING)).containsExactly(node1);
+    }
+  }
+
+  @Test
+  public void should_pick_lowest_host_id_when_both_claimants_are_up() {
+    // Given two UP pairs. Each pair shares one token, so a second duplicate exists.
+    DefaultNode low1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode high1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode low2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    DefaultNode high2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    when(low1.getState()).thenReturn(NodeState.UP);
+    when(high1.getState()).thenReturn(NodeState.UP);
+    when(low2.getState()).thenReturn(NodeState.UP);
+    when(high2.getState()).thenReturn(NodeState.UP);
+    when(low1.getHostId()).thenReturn(new UUID(0, 1));
+    when(high1.getHostId()).thenReturn(new UUID(0, 2));
+    when(low2.getHostId()).thenReturn(new UUID(0, 3));
+    when(high2.getHostId()).thenReturn(new UUID(0, 4));
+    List<KeyspaceMetadata> keyspaces = ImmutableList.of(mockKeyspace(KS1, REPLICATE_ON_DC1));
+    Logger logger = (Logger) LoggerFactory.getLogger(DefaultTokenMap.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    Level initialLogLevel = logger.getLevel();
+    logger.setLevel(Level.WARN);
+
+    try {
+      // TOKEN1's pair first, then TOKEN2's pair. Reversed below.
+      for (boolean token1First : new boolean[] {true, false}) {
+        appender.list.clear();
+        List<Node> nodes =
+            token1First
+                ? ImmutableList.<Node>of(low1, high1, low2, high2)
+                : ImmutableList.<Node>of(high2, low2, high1, low1);
+        List<Node> firstClaimants =
+            token1First ? ImmutableList.of(low1, high1) : ImmutableList.of(high2, low2);
+        Node firstPrimary = token1First ? low1 : low2;
+        String firstToken = token1First ? TOKEN1 : TOKEN2;
+
+        // When
+        DefaultTokenMap tokenMap =
+            DefaultTokenMap.build(
+                nodes, keyspaces, TOKEN_FACTORY, replicationStrategyFactory, "test");
+
+        // Then: both UP, so the lower host id wins in either iteration order.
+        assertThat(tokenMap.getTokenRanges(low1)).containsExactly(range(TOKEN2, TOKEN1));
+        assertThat(tokenMap.getTokenRanges(low2)).containsExactly(RANGE12);
+        assertThat(tokenMap.getTokenRanges(high1)).isEmpty();
+        assertThat(tokenMap.getTokenRanges(high2)).isEmpty();
+        assertThat(tokenMap.getReplicasList(KS1, range(TOKEN2, TOKEN1))).containsExactly(low1);
+        assertThat(tokenMap.getReplicasList(KS1, RANGE12)).containsExactly(low2);
+        // The warning names only the first duplicated token, not the second pair.
+        assertThat(appender.list)
+            .filteredOn(event -> event.getLevel() == Level.WARN)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .singleElement()
+            .asString()
+            .contains("Found 2 duplicate token(s)")
+            .contains("token Murmur3Token(" + firstToken + ")")
+            .contains(String.format("claimed by %s, using %s", firstClaimants, firstPrimary));
+      }
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(initialLogLevel);
+    }
+  }
+
+  @Test
+  public void should_report_final_primary_when_token_is_claimed_by_three_nodes() {
+    // Given
+    DefaultNode node1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode node2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode node3 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    when(node1.getHostId()).thenReturn(new UUID(0, 1));
+    when(node2.getHostId()).thenReturn(new UUID(0, 2));
+    when(node3.getHostId()).thenReturn(new UUID(0, 3));
+    List<KeyspaceMetadata> keyspaces = ImmutableList.of(mockKeyspace(KS1, REPLICATE_ON_DC1));
+    Logger logger = (Logger) LoggerFactory.getLogger(DefaultTokenMap.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    Level initialLogLevel = logger.getLevel();
+    logger.setLevel(Level.WARN);
+
+    try {
+      // When
+      DefaultTokenMap tokenMap =
+          DefaultTokenMap.build(
+              ImmutableList.<Node>of(node3, node2, node1),
+              keyspaces,
+              TOKEN_FACTORY,
+              replicationStrategyFactory,
+              "test");
+
+      // Then
+      assertThat(tokenMap.getTokenRanges(node1)).containsExactly(FULL_RING);
+      assertThat(appender.list)
+          .filteredOn(event -> event.getLevel() == Level.WARN)
+          .extracting(ILoggingEvent::getFormattedMessage)
+          .singleElement()
+          .asString()
+          .contains("Found 1 duplicate token(s)")
+          .contains(
+              String.format(
+                  "claimed by %s, using %s", ImmutableList.of(node3, node2, node1), node1));
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(initialLogLevel);
+    }
   }
 
   private DefaultNode mockNode(String dc, String rack, Set<String> tokens) {
