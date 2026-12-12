@@ -123,7 +123,17 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
       // A completion that raced with the capacity check above may have drained the queue, or
       // released a permit, before this request became visible. Nobody is left to wake it in that
       // case, so hand the permit over here.
-      drainQueue();
+      try {
+        drainQueue();
+      } catch (Throwable t) {
+        // drainQueue() can run another request's callback. If that callback throws an Error the
+        // caller of register() will fail this request, so it must not stay queued: a queued
+        // request that is never signalled would keep the permit it claims later.
+        if (queue.remove(request)) {
+          queueSize.decrementAndGet();
+        }
+        throw t;
+      }
 
       // Double-check that we were still supposed to be enqueued; it is possible
       // that the session was closed while we were enqueuing, it's also possible
@@ -144,6 +154,10 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
               "The session has reached its maximum capacity "
                   + "(concurrent requests: %d, queue size: %d)",
               maxConcurrentRequests, maxQueueSize));
+      // Concurrent registrations can transiently claim capacity that they then roll back. That
+      // rollback can free a permit for a request that is already queued, so wake it before
+      // returning even though this request was rejected.
+      drainQueue();
     }
   }
 
@@ -294,7 +308,12 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
       Throttled nextRequest = queue.poll();
       if (nextRequest == null) {
         // The queue is empty after all; give the permit back so the accounting stays correct.
-        concurrentRequests.decrementAndGet();
+        int afterRelease = concurrentRequests.decrementAndGet();
+        // A request can be enqueued after our poll() but before this release, and it would then
+        // have seen no free permit. Re-check before leaving, so the hand-off is not lost.
+        if (afterRelease < maxConcurrentRequests && !queue.isEmpty()) {
+          continue;
+        }
         return;
       }
       queueSize.decrementAndGet();
