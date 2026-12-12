@@ -335,7 +335,7 @@ public class ByteBufCompressorTest {
 
     assertThatThrownBy(() -> snappy.compress(input))
         .isInstanceOf(RuntimeException.class)
-        .hasMessageContaining("forced output failure");
+        .hasMessage("forced output failure");
 
     assertThat(allocator.failingBuffer().refCnt()).isZero();
   }
@@ -348,7 +348,7 @@ public class ByteBufCompressorTest {
 
     assertThatThrownBy(() -> snappy.compress(input))
         .isInstanceOf(RuntimeException.class)
-        .hasMessageContaining("forced output failure");
+        .hasMessage("forced output failure");
 
     assertThat(allocator.failingBuffer().refCnt()).isZero();
   }
