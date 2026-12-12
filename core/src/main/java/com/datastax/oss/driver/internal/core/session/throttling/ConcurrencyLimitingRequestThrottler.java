@@ -120,6 +120,11 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
       LOG.trace("[{}] Enqueuing request", logPrefix);
       queue.offer(request);
 
+      // A completion that raced with the capacity check above may have drained the queue, or
+      // released a permit, before this request became visible. Nobody is left to wake it in that
+      // case, so hand the permit over here.
+      drainQueue();
+
       // Double-check that we were still supposed to be enqueued; it is possible
       // that the session was closed while we were enqueuing, it's also possible
       // that it is right now removing the request, so we need to check both
@@ -246,19 +251,57 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
 
   @Nullable
   private Throttled onRequestDoneAndDequeNext() {
-    if (!closed) {
+    while (!closed) {
       Throttled nextRequest = queue.poll();
-      if (nextRequest == null) {
-        concurrentRequests.decrementAndGet();
-      } else {
+      if (nextRequest != null) {
         queueSize.decrementAndGet();
         LOG.trace("[{}] Starting dequeued request", logPrefix);
         return nextRequest;
       }
+      int afterRelease = concurrentRequests.decrementAndGet();
+      // A request may have been enqueued after our poll() but before the decrement, and it
+      // observed no free permit because the release had not happened yet. Take the permit back
+      // and hand it over instead of leaving the request stranded.
+      if (afterRelease < maxConcurrentRequests && !queue.isEmpty()) {
+        if (concurrentRequests.compareAndSet(afterRelease, afterRelease + 1)) {
+          continue;
+        }
+      }
+      break;
     }
 
     // no next task was dequeued
     return null;
+  }
+
+  /**
+   * Starts queued requests while capacity is available.
+   *
+   * <p>Called after a request is enqueued: a completion that raced with the capacity check in
+   * {@link #register(Throttled)} can have drained the queue, or released its permit, before the
+   * new request became visible. In that case no active request is left to wake it, and it would
+   * sit in the queue until it timed out.
+   */
+  private void drainQueue() {
+    while (!closed) {
+      int current = concurrentRequests.get();
+      if (current >= maxConcurrentRequests) {
+        return;
+      }
+      if (!concurrentRequests.compareAndSet(current, current + 1)) {
+        continue;
+      }
+      Throttled nextRequest = queue.poll();
+      if (nextRequest == null) {
+        // The queue is empty after all; give the permit back so the accounting stays correct.
+        concurrentRequests.decrementAndGet();
+        return;
+      }
+      queueSize.decrementAndGet();
+      LOG.trace("[{}] Starting dequeued request", logPrefix);
+      notifyReady(nextRequest, true);
+      return;
+    }
   }
 
   @Override

@@ -20,6 +20,7 @@ package com.datastax.oss.driver.internal.core.session.throttling;
 import static com.datastax.oss.driver.Assertions.assertThat;
 import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.RequestThrottlingException;
@@ -32,6 +33,9 @@ import com.datastax.oss.driver.shaded.guava.common.collect.Lists;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.Before;
@@ -619,6 +623,53 @@ public class ConcurrencyLimitingRequestThrottlerTest {
 
     for (int i = 0; i < threads.length; i++) {
       threads[i].join(1_000);
+    }
+  }
+
+  @Test
+  public void should_not_strand_requests_when_completion_races_enqueue() throws Exception {
+    // A completion can drain the queue (or release its permit) between the capacity check in
+    // register() and the offer. Without a hand-off from the registering side the queued request
+    // is stranded with no request in flight to wake it.
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+        .thenReturn(1_000);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+
+    int threads = 4;
+    int perThread = 50;
+    CountDownLatch started = new CountDownLatch(threads * perThread);
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int t = 0; t < threads; t++) {
+        pool.execute(
+            () -> {
+              for (int i = 0; i < perThread; i++) {
+                throttler.register(
+                    new Throttled() {
+                      @Override
+                      public void onThrottleReady(boolean wasDelayed) {
+                        started.countDown();
+                        throttler.signalSuccess(this);
+                      }
+
+                      @Override
+                      public void onThrottleFailure(@NonNull RequestThrottlingException error) {
+                        // not expected
+                      }
+                    });
+              }
+            });
+      }
+      assertTrue(
+          "every registered request should eventually start, but "
+              + started.getCount()
+              + " were stranded in the queue",
+          started.await(10, TimeUnit.SECONDS));
+    } finally {
+      pool.shutdownNow();
     }
   }
 }
