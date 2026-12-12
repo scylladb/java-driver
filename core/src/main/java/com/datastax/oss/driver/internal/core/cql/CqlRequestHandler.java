@@ -265,6 +265,12 @@ public class CqlRequestHandler implements Throttled {
       }
 
       sendRequest(initialStatement, null, queryPlan, 0, 0, true);
+      // sendRequest returns immediately when the result completed in the meantime (a timeout can
+      // fire between the check above and the call). Admitted requests own a permit, so finish the
+      // release here; the helper is idempotent through throttlerReleased.
+      if (result.isDone()) {
+        releaseThrottlerForCompletedResult();
+      }
     } catch (Throwable t) {
       // Throttlers invoke this callback synchronously after admitting the request. Contain setup
       // failures so the normal terminal path releases the permit and scheduled work. Ordinary
