@@ -211,7 +211,10 @@ public class FunctionMetadata {
 
     TableMetadata.spaceOrNewLine(sb, formatted).append("LANGUAGE ").append(language);
 
-    TableMetadata.spaceOrNewLine(sb, formatted).append("AS '").append(body).append("';");
+    TableMetadata.spaceOrNewLine(sb, formatted)
+        .append("AS '")
+        .append(body.replace("'", "''"))
+        .append("';");
 
     return sb.toString();
   }
