@@ -8,9 +8,9 @@ every section below, and report to the user what was checked and what was not.
 
 1. The project compiles with the 4.x artifacts and with the Java version from
    [coordinates-and-build](coordinates-and-build.md#java-version).
-2. The driver-imports grep and the build-files grep from SKILL.md return nothing. The Guava grep may
-   still match if the build declares Guava directly; see
-   [coordinates-and-build](coordinates-and-build.md#guava).
+2. The driver-imports grep and the build-files grep from SKILL.md return nothing, apart from
+   exclusions added for item 3. The Guava grep may still match if the build declares Guava directly;
+   see [coordinates-and-build](coordinates-and-build.md#guava).
 3. The resolved dependency tree has no 3.x driver and no upstream 4.x driver:
 
 ```bash
@@ -23,6 +23,13 @@ mvn dependency:tree | grep -E 'scylla-driver|cassandra-driver|com\.datastax\.oss
 Check that the Maven or Gradle command itself succeeded first: a failed build also makes `grep`
 print nothing. Then the output must be empty. A hit means another dependency pulls in a driver;
 exclude it there, or tell the user if that library itself needs 3.x.
+
+When the 4.x code is in a new module next to the 3.x code, items 2 and 3 cover only that module. Run
+the greps on its directory. For the tree, run
+`mvn -pl <module-dir> -am dependency:tree -DoutputFile=target/dependency-tree.txt` from the build
+root, then the grep on `<module-dir>/target/dependency-tree.txt` alone: Maven also writes a tree for
+each module the new one depends on. With Gradle, pipe
+`./gradlew :<project>:dependencies --configuration runtimeClasspath` into the grep.
 
 4. The project's own tests pass. Do not delete or skip a failing test to make the build green; a
    failure after migration usually points to one of the behavior changes in the Rules section of
@@ -87,8 +94,12 @@ for (Node node : session.getMetadata().getNodes().values()) {
 }
 ```
 
-- Against the `--smp 2` container, expect `shards=2` and at least 2 connections, plus the control
-  connection.
+- With the default pool size, a node started with N shards shows `shards=N` and N connections, and
+  the node that holds the control connection one more: `shards=2` and 3 connections for the
+  `--smp 2` container above. Right after the session starts, a pool can still be filling: if a count
+  is short, read it again in the same session for up to a minute, and report it if it stays short.
+  Nodes outside the local datacenter are ignored by default, have no pool, and show
+  `shards=none connections=0`; skip them.
 - Shard-aware routing needs a routing key on each request. A bound statement from a prepared
   statement computes one from its partition key; a `SimpleStatement` or a
   `session.execute(String, ...)` call has none, so the driver cannot pick a replica or shard for it.
