@@ -292,9 +292,9 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
    * Starts queued requests while capacity is available.
    *
    * <p>Called after a request is enqueued: a completion that raced with the capacity check in
-   * {@link #register(Throttled)} can have drained the queue, or released its permit, before the
-   * new request became visible. In that case no active request is left to wake it, and it would
-   * sit in the queue until it timed out.
+   * {@link #register(Throttled)} can have drained the queue, or released its permit, before the new
+   * request became visible. In that case no active request is left to wake it, and it would sit in
+   * the queue until it timed out.
    */
   private void drainQueue() {
     while (!closed) {
