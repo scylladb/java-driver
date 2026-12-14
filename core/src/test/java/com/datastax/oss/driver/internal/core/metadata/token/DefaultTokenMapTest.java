@@ -525,6 +525,40 @@ public class DefaultTokenMapTest {
     }
   }
 
+  @Test
+  public void should_keep_primary_ranges_and_keyspace_maps_consistent_on_refresh() {
+    // Given two nodes claiming TOKEN1: node1 (DOWN, lower hostId) and node2 (UP, higher hostId)
+    DefaultNode node1 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode node2 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN1));
+    DefaultNode node3 = mockNode(DC1, RACK1, ImmutableSet.of(TOKEN2));
+    when(node1.getState()).thenReturn(NodeState.DOWN);
+    when(node2.getState()).thenReturn(NodeState.UP);
+    when(node1.getHostId()).thenReturn(new UUID(0, 1));
+    when(node2.getHostId()).thenReturn(new UUID(0, 2));
+    List<Node> nodes = ImmutableList.of(node1, node2, node3);
+    KeyspaceMetadata ks1 = mockKeyspace(KS1, REPLICATE_ON_DC1);
+    KeyspaceMetadata ks2 = mockKeyspace(KS2, REPLICATE_ON_BOTH_DCS);
+
+    DefaultTokenMap initial =
+        DefaultTokenMap.build(
+            nodes, ImmutableList.of(ks1), TOKEN_FACTORY, replicationStrategyFactory, "test");
+    TokenRange token1Range = range(TOKEN2, TOKEN1);
+    assertThat(initial.getTokenRanges(node2)).containsExactly(token1Range);
+    assertThat(initial.getTokenRanges(node1)).isEmpty();
+    assertThat(initial.getReplicasList(KS1, token1Range)).containsExactly(node2);
+
+    // When node1 comes UP and a schema refresh adds a new replication config (KS2)
+    when(node1.getState()).thenReturn(NodeState.UP);
+    DefaultTokenMap refreshed =
+        initial.refresh(nodes, ImmutableList.of(ks1, ks2), replicationStrategyFactory);
+
+    // Then tokenRangesByPrimary, reused KS1, and new KS2 all agree on the new primary (node1)
+    assertThat(refreshed.getTokenRanges(node1)).containsExactly(token1Range);
+    assertThat(refreshed.getTokenRanges(node2)).isEmpty();
+    assertThat(refreshed.getReplicasList(KS1, token1Range)).containsExactly(node1);
+    assertThat(refreshed.getReplicasList(KS2, token1Range)).containsExactly(node1);
+  }
+
   private DefaultNode mockNode(String dc, String rack, Set<String> tokens) {
     DefaultNode node = mock(DefaultNode.class);
     when(node.getDatacenter()).thenReturn(dc);

@@ -75,18 +75,8 @@ public class DefaultTokenMap implements TokenMap {
     LOG.debug("[{}] Rebuilt ring ({} tokens)", logPrefix, ring.size());
 
     Set<TokenRange> tokenRanges = buildTokenRanges(ring, tokenFactory);
-
-    ImmutableSetMultimap.Builder<Node, TokenRange> tokenRangesByPrimary =
-        ImmutableSetMultimap.builder();
-    for (TokenRange range : tokenRanges) {
-      if (range.isFullRing()) {
-        // The full ring is always ]min, min], so getEnd() doesn't match the node's token
-        assert tokenToPrimary.size() == 1;
-        tokenRangesByPrimary.put(tokenToPrimary.values().iterator().next(), range);
-      } else {
-        tokenRangesByPrimary.put(tokenToPrimary.get(range.getEnd()), range);
-      }
-    }
+    SetMultimap<Node, TokenRange> tokenRangesByPrimary =
+        buildTokenRangesByPrimary(tokenRanges, tokenToPrimary);
 
     Map<CqlIdentifier, Map<String, String>> replicationConfigs =
         buildReplicationConfigs(keyspaces, logPrefix);
@@ -109,7 +99,7 @@ public class DefaultTokenMap implements TokenMap {
     return new DefaultTokenMap(
         tokenFactory,
         tokenRanges,
-        tokenRangesByPrimary.build(),
+        tokenRangesByPrimary,
         replicationConfigs,
         keyspaceMapsBuilder.build(),
         logPrefix);
@@ -243,23 +233,35 @@ public class DefaultTokenMap implements TokenMap {
     }
     ImmutableMap.Builder<Map<String, String>, KeyspaceTokenMap> newKeyspaceMapsBuilder =
         ImmutableMap.builder();
+    Set<Map<String, String>> uniqueConfigs = ImmutableSet.copyOf(newReplicationConfigs.values());
 
-    // Will only be built if needed:
+    // Will only be built if at least one new replication config is present:
     Map<Token, Node> tokenToPrimary = null;
     List<Token> ring = null;
+    SetMultimap<Node, TokenRange> newTokenRangesByPrimary = tokenRangesByPrimary;
+    boolean primariesChanged = false;
+    for (Map<String, String> config : uniqueConfigs) {
+      if (!keyspaceMaps.containsKey(config)) {
+        TokenToPrimaryAndRing tmp = buildTokenToPrimaryAndRing(nodes, tokenFactory, logPrefix);
+        tokenToPrimary = tmp.tokenToPrimary;
+        ring = tmp.ring;
+        SetMultimap<Node, TokenRange> rebuiltTokenRangesByPrimary =
+            buildTokenRangesByPrimary(tokenRanges, tokenToPrimary);
+        if (!rebuiltTokenRangesByPrimary.equals(tokenRangesByPrimary)) {
+          newTokenRangesByPrimary = rebuiltTokenRangesByPrimary;
+          primariesChanged = true;
+        }
+        break;
+      }
+    }
 
-    for (Map<String, String> config : ImmutableSet.copyOf(newReplicationConfigs.values())) {
-      KeyspaceTokenMap oldKeyspaceMap = keyspaceMaps.get(config);
+    for (Map<String, String> config : uniqueConfigs) {
+      KeyspaceTokenMap oldKeyspaceMap = primariesChanged ? null : keyspaceMaps.get(config);
       if (oldKeyspaceMap != null) {
         LOG.debug("[{}] Reusing existing keyspace-level data for {}", logPrefix, config);
         newKeyspaceMapsBuilder.put(config, oldKeyspaceMap);
       } else {
         LOG.debug("[{}] Computing new keyspace-level data for {}", logPrefix, config);
-        if (tokenToPrimary == null) {
-          TokenToPrimaryAndRing tmp = buildTokenToPrimaryAndRing(nodes, tokenFactory, logPrefix);
-          tokenToPrimary = tmp.tokenToPrimary;
-          ring = tmp.ring;
-        }
         newKeyspaceMapsBuilder.put(
             config,
             KeyspaceTokenMap.build(
@@ -275,10 +277,26 @@ public class DefaultTokenMap implements TokenMap {
     return new DefaultTokenMap(
         tokenFactory,
         tokenRanges,
-        tokenRangesByPrimary,
+        newTokenRangesByPrimary,
         newReplicationConfigs,
         newKeyspaceMapsBuilder.build(),
         logPrefix);
+  }
+
+  private static SetMultimap<Node, TokenRange> buildTokenRangesByPrimary(
+      Set<TokenRange> tokenRanges, Map<Token, Node> tokenToPrimary) {
+    ImmutableSetMultimap.Builder<Node, TokenRange> tokenRangesByPrimary =
+        ImmutableSetMultimap.builder();
+    for (TokenRange range : tokenRanges) {
+      if (range.isFullRing()) {
+        // The full ring is always ]min, min], so getEnd() doesn't match the node's token
+        assert tokenToPrimary.size() == 1;
+        tokenRangesByPrimary.put(tokenToPrimary.values().iterator().next(), range);
+      } else {
+        tokenRangesByPrimary.put(tokenToPrimary.get(range.getEnd()), range);
+      }
+    }
+    return tokenRangesByPrimary.build();
   }
 
   private static TokenToPrimaryAndRing buildTokenToPrimaryAndRing(
