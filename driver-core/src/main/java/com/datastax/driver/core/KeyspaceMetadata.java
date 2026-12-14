@@ -391,7 +391,8 @@ public class KeyspaceMetadata {
     }
 
     sb.append("KEYSPACE ").append(Metadata.quoteIfNecessary(name)).append(" WITH ");
-    sb.append("REPLICATION = { 'class' : ").append(ParseUtils.quote(replication.get("class")));
+    sb.append("REPLICATION = { 'class' : ")
+        .append(ParseUtils.quote(String.valueOf(replication.get("class"))));
     for (Map.Entry<String, String> entry : replication.entrySet()) {
       if (entry.getKey().equals("class")) continue;
       sb.append(", ")

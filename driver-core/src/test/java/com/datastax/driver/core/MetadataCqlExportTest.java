@@ -108,4 +108,13 @@ public class MetadataCqlExportTest {
         .isEqualTo(
             "CREATE KEYSPACE ks WITH REPLICATION = { 'class' : 'org.apache.cassandra.locator.Custom''Strategy', 'dc''1': '3''a' } AND DURABLE_WRITES = true;");
   }
+
+  @Test(groups = "unit")
+  public void should_preserve_null_replication_class_in_virtual_keyspace_cql() {
+    KeyspaceMetadata ks =
+        new KeyspaceMetadata("system_views", false, Collections.<String, String>emptyMap(), true);
+    assertThat(ks.asCQLQuery())
+        .isEqualTo(
+            "/* VIRTUAL KEYSPACE system_views WITH REPLICATION = { 'class' : 'null' } AND DURABLE_WRITES = false;*/");
+  }
 }

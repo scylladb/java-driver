@@ -42,7 +42,7 @@ public class VirtualTableMetadataTest extends CCMTestsSupport {
     assertThat(km.getAggregates().size()).isEqualTo(0);
     assertThat(km.asCQLQuery())
         .isEqualTo(
-            "/* VIRTUAL KEYSPACE system_views WITH REPLICATION = { 'class' : '' } "
+            "/* VIRTUAL KEYSPACE system_views WITH REPLICATION = { 'class' : 'null' } "
                 + "AND DURABLE_WRITES = false;*/");
     // Table name should be set, marked as virtual, and it should have columns set.
     // indexes, views, clustering column, clustering order and id are not defined in the virtual
