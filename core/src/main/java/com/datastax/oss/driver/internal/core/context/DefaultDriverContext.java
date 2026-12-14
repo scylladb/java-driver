@@ -897,7 +897,7 @@ public class DefaultDriverContext implements InternalDriverContext {
     }
     if (trackers.isEmpty()) {
       return new NoopRequestTracker(this);
-    } else if (trackers.size() == 1) {
+    } else if (trackers.size() == 1 && trackers.get(0).getClass() == NoopRequestTracker.class) {
       return trackers.get(0);
     } else {
       return new MultiplexingRequestTracker(trackers);

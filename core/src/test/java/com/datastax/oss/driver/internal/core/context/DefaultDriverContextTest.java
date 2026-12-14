@@ -18,18 +18,29 @@
 package com.datastax.oss.driver.internal.core.context;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
 import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
+import com.datastax.oss.driver.api.core.metadata.Node;
+import com.datastax.oss.driver.api.core.session.Request;
+import com.datastax.oss.driver.api.core.session.Session;
+import com.datastax.oss.driver.api.core.tracker.RequestTracker;
 import com.datastax.oss.driver.internal.core.protocol.Lz4Compressor;
 import com.datastax.oss.driver.internal.core.protocol.SnappyCompressor;
+import com.datastax.oss.driver.internal.core.tracker.MultiplexingRequestTracker;
+import com.datastax.oss.driver.internal.core.tracker.NoopRequestTracker;
 import com.datastax.oss.protocol.internal.Compressor;
 import com.datastax.oss.protocol.internal.NoopCompressor;
 import com.tngtech.java.junit.dataprovider.DataProvider;
 import com.tngtech.java.junit.dataprovider.DataProviderRunner;
 import io.netty.buffer.ByteBuf;
+import java.util.Collections;
 import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -78,5 +89,55 @@ public class DefaultDriverContextTest {
   public void should_create_noop_compressor_if_defined_as_none(String name) {
 
     doCreateCompressorTest(Optional.of(name), NoopCompressor.class);
+  }
+
+  @Test
+  public void should_wrap_single_request_tracker_to_isolate_exceptions() throws Exception {
+    DefaultDriverContext ctx = spy(buildMockedContext(Optional.empty()));
+    doReturn(Collections.emptyMap()).when(ctx).getLoadBalancingPolicies();
+    RequestTracker throwingTracker = mock(RequestTracker.class);
+    Request request = mock(Request.class);
+    DriverExecutionProfile profile = mock(DriverExecutionProfile.class);
+    Node node = mock(Node.class);
+    Session session = mock(Session.class);
+    when(session.getName()).thenReturn("s0");
+    RuntimeException cause = new RuntimeException("boom");
+    RuntimeException trackerFailure = new RuntimeException("tracker failed");
+
+    doThrow(trackerFailure).when(throwingTracker).onSuccess(request, 1L, profile, node, "p");
+    doThrow(trackerFailure).when(throwingTracker).onError(request, cause, 1L, profile, node, "p");
+    doThrow(trackerFailure).when(throwingTracker).onNodeSuccess(request, 1L, profile, node, "p");
+    doThrow(trackerFailure)
+        .when(throwingTracker)
+        .onNodeError(request, cause, 1L, profile, node, "p");
+    doThrow(trackerFailure).when(throwingTracker).onSessionReady(session);
+    doThrow(trackerFailure).when(throwingTracker).close();
+
+    RequestTracker built = ctx.buildRequestTracker(throwingTracker);
+    assertThat(built).isInstanceOf(MultiplexingRequestTracker.class);
+
+    built.onSuccess(request, 1L, profile, node, "p");
+    built.onError(request, cause, 1L, profile, node, "p");
+    built.onNodeSuccess(request, 1L, profile, node, "p");
+    built.onNodeError(request, cause, 1L, profile, node, "p");
+    built.onSessionReady(session);
+    built.close();
+
+    verify(throwingTracker).onSuccess(request, 1L, profile, node, "p");
+    verify(throwingTracker).onError(request, cause, 1L, profile, node, "p");
+    verify(throwingTracker).onNodeSuccess(request, 1L, profile, node, "p");
+    verify(throwingTracker).onNodeError(request, cause, 1L, profile, node, "p");
+    verify(throwingTracker).onSessionReady(session);
+    verify(throwingTracker).close();
+  }
+
+  @Test
+  public void should_keep_single_noop_request_tracker_unwrapped() {
+    DefaultDriverContext ctx = spy(buildMockedContext(Optional.empty()));
+    doReturn(Collections.emptyMap()).when(ctx).getLoadBalancingPolicies();
+    NoopRequestTracker noopTracker = new NoopRequestTracker(ctx);
+
+    RequestTracker built = ctx.buildRequestTracker(noopTracker);
+    assertThat(built).isSameAs(noopTracker);
   }
 }
