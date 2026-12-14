@@ -305,12 +305,18 @@ public class Cluster implements Closeable {
    * Cassandra nodes before returning. If you only want to create a Session object without
    * initializing it right away, see {@link #newSession}.
    *
-   * @return a new session on this cluster sets to no keyspace.
+   * <p>Note that if a {@linkplain Configuration#getDefaultKeyspace() default keyspace} has been
+   * configured for use with a DBaaS cluster, this method will attempt to set the session keyspace
+   * to that keyspace, effectively behaving like {@link #connect(String)}.
+   *
+   * @return a new session on this cluster sets to the configured default keyspace, or to no
+   *     keyspace if none was configured.
    * @throws NoHostAvailableException if the Cluster has not been initialized yet ({@link #init} has
    *     not be called and this is the first connect call) and no host amongst the contact points
-   *     can be reached.
+   *     can be reached, or if no host can be contacted to set the {@code keyspace}.
    * @throws AuthenticationException if an authentication error occurs while contacting the initial
    *     contact points.
+   * @throws InvalidQueryException if the keyspace does not exist.
    * @throws IllegalStateException if the Cluster was closed prior to calling this method. This can
    *     occur either directly (through {@link #close()} or {@link #closeAsync()}), or as a result
    *     of an error while initializing the Cluster.
@@ -1628,6 +1634,7 @@ public class Cluster implements Closeable {
                 .withCodecRegistry(configuration.getCodecRegistry())
                 .withApplicationInfo(configuration.getApplicationInfo())
                 .withDriverConfigReporting(configuration.isDriverConfigReportingEnabled())
+                .withDefaultKeyspace(configuration.getDefaultKeyspace())
                 .build();
       } else {
         this.configuration = configuration;

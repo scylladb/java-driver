@@ -95,7 +95,7 @@ public class ConfigurationUnitTest {
   }
 
   @Test(groups = "unit")
-  public void should_drop_default_keyspace_when_cluster_rebuilds_configuration() {
+  public void should_keep_default_keyspace_when_cluster_rebuilds_configuration() {
     final Configuration configuration = Configuration.builder().withDefaultKeyspace("ks").build();
     assertThat(configuration.getDefaultKeyspace()).isEqualTo("ks");
 
@@ -124,9 +124,7 @@ public class ConfigurationUnitTest {
               }
             });
     try {
-      // Pins current behaviour (#1179): Cluster.Manager rebuilds Configuration without
-      // defaultKeyspace.
-      assertThat(cluster.getConfiguration().getDefaultKeyspace()).isNull();
+      assertThat(cluster.getConfiguration().getDefaultKeyspace()).isEqualTo("ks");
     } finally {
       cluster.close();
     }
