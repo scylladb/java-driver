@@ -46,7 +46,7 @@ import java.util.List;
  * possible.
  *
  * <p>See the <a
- * href="https://docs.datastax.com/en/developer/java-driver/latest/faq/#where-is-downgrading-consistency-retry-policy">FAQ</a>
+ * href="https://docs.datastax.com/en/developer/java-driver/4.11/faq/#where-is-downgrading-consistency-retry-policy-from-driver-3">FAQ</a>
  * and the <a
  * href="https://docs.datastax.com/en/developer/java-driver/latest/manual/core/retries">manual
  * section on retries</a>.

@@ -120,7 +120,7 @@ public class TypesafeDriverConfig implements DriverConfig {
     result.put(DriverExecutionProfile.DEFAULT_NAME, defaultProfileConfig);
 
     // The rest of the method is a bit confusing because we navigate between Typesafe config's two
-    // APIs, see https://github.com/typesafehub/config#understanding-config-and-configobject
+    // APIs, see https://github.com/lightbend/config#understanding-config-and-configobject
     // In an attempt to clarify:
     //    xxxObject = `ConfigObject` API (config as a hierarchical structure)
     //    xxxConfig = `Config` API (config as a flat set of options with hierarchical paths)

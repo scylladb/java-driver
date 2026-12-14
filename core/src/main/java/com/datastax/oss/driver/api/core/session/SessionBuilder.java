@@ -159,8 +159,8 @@ public abstract class SessionBuilder<SelfT extends SessionBuilder, SessionT> {
    * <p>This default loader will honor the reload interval defined by the option {@code
    * basic.config-reload-interval}.
    *
-   * @see <a href="https://github.com/typesafehub/config#standard-behavior">Typesafe config's
-   *     standard loading behavior</a>
+   * @see <a href="https://github.com/lightbend/config#standard-behavior">Typesafe config's standard
+   *     loading behavior</a>
    */
   @NonNull
   public SelfT withConfigLoader(@Nullable DriverConfigLoader configLoader) {

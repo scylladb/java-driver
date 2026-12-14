@@ -38,7 +38,7 @@ Starting with version 4.13.0, the driver ships with [embedded GraalVM configurat
 allow GraalVM native images including the driver to be built without hassle, barring a few 
 exceptions and caveats listed below.
 
-[embedded GraalVM configuration files]:https://www.graalvm.org/reference-manual/native-image/BuildConfiguration/#embedding-a-configuration-file
+[embedded GraalVM configuration files]:https://www.graalvm.org/latest/reference-manual/native-image/overview/BuildConfiguration/#embed-a-configuration-file
 
 ### Classes instantiated by reflection
 
