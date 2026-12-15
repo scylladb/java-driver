@@ -72,12 +72,10 @@ npx skills add scylladb/java-driver --skill scylladb-java-driver-migration
 * [Manual](manual/)
 * [API docs]
 * Training: [Scylla University]
-* [Changelog]
 * [FAQ]
 
 [API docs]: https://java-driver.docs.scylladb.com/stable/api/index.html
 [Scylla University]: https://university.scylladb.com
-[Changelog]: changelog/
 [FAQ]: faq/
 
 ## Training:
