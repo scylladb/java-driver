@@ -122,13 +122,16 @@ public class CCMBridge implements CCMAccess {
   /**
    * The environment variables to use when invoking CCM. Inherits the current processes environment,
    * but will also prepend to the PATH variable the value of the 'ccm.path' property and set
-   * JAVA_HOME variable to the 'ccm.java.home' variable.
+   * JAVA_HOME variable to the 'ccm.java.home' variable. Unless already set, it also sets
+   * CASSANDRA_LIBJEMALLOC (see {@link #disableJemallocSearch}).
    *
    * <p>At times it is necessary to use a separate java install for CCM then what is being used for
    * running tests. For example, if you want to run tests with JDK 6 but against Cassandra 2.0,
    * which requires JDK 7.
+   *
+   * <p>Package-private so a unit test can check what ccm is given.
    */
-  private static final Map<String, String> ENVIRONMENT_MAP;
+  static final Map<String, String> ENVIRONMENT_MAP;
 
   /**
    * A mapping of full DSE versions to their C* counterpart. This is not meant to be comprehensive.
@@ -250,6 +253,7 @@ public class CCMBridge implements CCMAccess {
     if (ccmJavaHome != null) {
       envMap.put("JAVA_HOME", ccmJavaHome);
     }
+    disableJemallocSearch(envMap);
     ENVIRONMENT_MAP = ImmutableMap.copyOf(envMap);
 
     if (isDse()) {
@@ -275,6 +279,18 @@ public class CCMBridge implements CCMAccess {
           "Tests requiring CCM will by default use Cassandra version {} (install arguments: {})",
           GLOBAL_CASSANDRA_VERSION_NUMBER,
           CASSANDRA_INSTALL_ARGS);
+    }
+  }
+
+  /**
+   * Turns off the jemalloc preload of Cassandra's launcher unless the environment already sets it.
+   * Before it starts the JVM, {@code bin/cassandra} looks for jemalloc by walking every library
+   * directory, and on a fresh CI runner that walk alone can outlast ccm's 60 s start timeout
+   * (#1566).
+   */
+  static void disableJemallocSearch(Map<String, String> env) {
+    if (!env.containsKey("CASSANDRA_LIBJEMALLOC")) {
+      env.put("CASSANDRA_LIBJEMALLOC", "-");
     }
   }
 
