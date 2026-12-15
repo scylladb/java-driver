@@ -249,6 +249,13 @@ jobs:
           ref: ${{ inputs.test-ref || github.sha }}
           persist-credentials: false
 
+      # Installed before the matrix JDK, which stays JAVA_HOME; Cassandra gets it through CUSTOM_JAVA_HOME below.
+      - name: Set up JDK 8 for Cassandra
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 8
+          distribution: 'temurin'
+
       - name: Set up JDK ${{ matrix.java-version }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -326,7 +333,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAVEN_EXTRA_ARGS: ${{ steps.test-skip-args.outputs.value }}
           COVERAGE: ${{ matrix.java-version == env.COVERAGE_JAVA_VERSION }}
-        run: make test-integration-cassandra
+          # Skip bin/cassandra's jemalloc search: on a cold runner it can outlast scylla-ccm's 60 s start timeout (#1566).
+          CASSANDRA_LIBJEMALLOC: '-'
+        # scylla-ccm runs Cassandra < 5.0 only on Java 8. Without CUSTOM_JAVA_HOME it looks
+        # for one under /usr/lib/jvm, which ubuntu-26.04 runner images no longer ship.
+        run: CUSTOM_JAVA_HOME="${JAVA_HOME_8_X64:?}" make test-integration-cassandra
 
       - name: Collect coverage execution data
         if: ${{ !cancelled() && matrix.java-version == env.COVERAGE_JAVA_VERSION }}
