@@ -148,16 +148,20 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
     } else {
       LOG.trace("[{}] Rejecting request because of full queue", logPrefix);
       queueSize.decrementAndGet();
-      fail(
-          request,
-          String.format(
-              "The session has reached its maximum capacity "
-                  + "(concurrent requests: %d, queue size: %d)",
-              maxConcurrentRequests, maxQueueSize));
-      // Concurrent registrations can transiently claim capacity that they then roll back. That
-      // rollback can free a permit for a request that is already queued, so wake it before
-      // returning even though this request was rejected.
-      drainQueue();
+      try {
+        fail(
+            request,
+            String.format(
+                "The session has reached its maximum capacity "
+                    + "(concurrent requests: %d, queue size: %d)",
+                maxConcurrentRequests, maxQueueSize));
+      } finally {
+        // Concurrent registrations can transiently claim capacity that they then roll back. That
+        // rollback can free a permit for a request that is already queued, so wake it before
+        // returning even though this request was rejected. The hand-off must also happen when the
+        // rejection callback throws.
+        drainQueue();
+      }
     }
   }
 

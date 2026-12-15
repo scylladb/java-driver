@@ -20,7 +20,6 @@ package com.datastax.oss.driver.internal.core.session.throttling;
 import static com.datastax.oss.driver.Assertions.assertThat;
 import static com.datastax.oss.driver.Assertions.assertThatStage;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.when;
 
 import com.datastax.oss.driver.api.core.RequestThrottlingException;
@@ -31,6 +30,7 @@ import com.datastax.oss.driver.api.core.context.DriverContext;
 import com.datastax.oss.driver.api.core.session.throttling.Throttled;
 import com.datastax.oss.driver.shaded.guava.common.collect.Lists;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -663,13 +663,57 @@ public class ConcurrencyLimitingRequestThrottlerTest {
               }
             });
       }
-      assertTrue(
-          "every registered request should eventually start, but "
-              + started.getCount()
-              + " were stranded in the queue",
-          started.await(10, TimeUnit.SECONDS));
+      assertThat(started.await(10, TimeUnit.SECONDS))
+          .as(
+              "every registered request should eventually start, but %d were stranded in the queue",
+              started.getCount())
+          .isTrue();
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  public void should_drain_queue_when_rejection_callback_throws() throws Exception {
+    // Given
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE)).thenReturn(1);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+    MockThrottled active = new MockThrottled();
+    throttler.register(active);
+    MockThrottled queued = new MockThrottled();
+    throttler.register(queued);
+    assertThat(throttler.getQueue()).containsExactly(queued);
+
+    // Simulate the rollback race: a concurrent registration released the only permit after the
+    // queued request had entered the queue, so the queue is full but no request is active.
+    Field concurrentRequests =
+        ConcurrencyLimitingRequestThrottler.class.getDeclaredField("concurrentRequests");
+    concurrentRequests.setAccessible(true);
+    ((AtomicInteger) concurrentRequests.get(throttler)).set(0);
+
+    RuntimeException failure = new RuntimeException("onThrottleFailure failed");
+
+    // When
+    assertThatThrownBy(
+            () ->
+                throttler.register(
+                    new Throttled() {
+                      @Override
+                      public void onThrottleReady(boolean wasDelayed) {}
+
+                      @Override
+                      public void onThrottleFailure(@NonNull RequestThrottlingException error) {
+                        throw failure;
+                      }
+                    }))
+        .isSameAs(failure);
+
+    // Then
+    assertThatStage(queued.started).isSuccess();
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
   }
 }
