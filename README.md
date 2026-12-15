@@ -73,7 +73,6 @@ The driver contains the following modules:
 - DOCS: the [manual](manual/) has quick
   start material and technical details about the driver and its features.
 - GITHUB REPOSITORY: https://github.com/scylladb/java-driver
-- [changelog](changelog/)
 
 ## Getting the driver
 
