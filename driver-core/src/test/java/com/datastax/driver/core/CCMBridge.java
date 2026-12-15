@@ -282,6 +282,18 @@ public class CCMBridge implements CCMAccess {
     }
   }
 
+  /**
+   * Turns off the jemalloc preload of Cassandra's launcher unless the environment already sets it.
+   * Before it starts the JVM, {@code bin/cassandra} looks for jemalloc by walking every library
+   * directory, and on a fresh CI runner that walk alone can outlast ccm's 60 s start timeout
+   * (#1566).
+   */
+  static void disableJemallocSearch(Map<String, String> env) {
+    if (!env.containsKey("CASSANDRA_LIBJEMALLOC")) {
+      env.put("CASSANDRA_LIBJEMALLOC", "-");
+    }
+  }
+
   /** @return {@link VersionNumber} configured for Cassandra based on system properties. */
   public static VersionNumber getGlobalCassandraVersion() {
     return GLOBAL_CASSANDRA_VERSION_NUMBER;
@@ -974,18 +986,6 @@ public class CCMBridge implements CCMAccess {
       }
     }
     return sw.toString();
-  }
-
-  /**
-   * Turns off the jemalloc preload of Cassandra's launcher unless the environment already sets it.
-   * Before it starts the JVM, {@code bin/cassandra} looks for jemalloc by walking every library
-   * directory, and on a fresh CI runner that walk alone can outlast ccm's 60 s start timeout
-   * (#1566).
-   */
-  static void disableJemallocSearch(Map<String, String> env) {
-    if (!env.containsKey("CASSANDRA_LIBJEMALLOC")) {
-      env.put("CASSANDRA_LIBJEMALLOC", "-");
-    }
   }
 
   // Package-private so a unit test can record the ccm command without launching a process.
