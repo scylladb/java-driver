@@ -117,17 +117,33 @@ public class AbstractTableMetadataCqlExportTest {
                 }
                 if ("getMap".equals(name) && args != null && args.length == 3) {
                   Object key = args[0];
-                  if ("caching".equals(key)) return caching;
-                  if ("compaction".equals(key)) return compaction;
-                  if ("compression".equals(key)) return compression;
-                  if ("extensions".equals(key)) return extensions;
+                  if ("caching".equals(key)) {
+                    return caching;
+                  }
+                  if ("compaction".equals(key)) {
+                    return compaction;
+                  }
+                  if ("compression".equals(key)) {
+                    return compression;
+                  }
+                  if ("extensions".equals(key)) {
+                    return extensions;
+                  }
                   return Collections.emptyMap();
                 }
                 Class<?> ret = method.getReturnType();
-                if (ret == boolean.class) return false;
-                if (ret == int.class) return 0;
-                if (ret == double.class) return 0.0d;
-                if (ret == long.class) return 0L;
+                if (ret == boolean.class) {
+                  return false;
+                }
+                if (ret == int.class) {
+                  return 0;
+                }
+                if (ret == double.class) {
+                  return 0.0d;
+                }
+                if (ret == long.class) {
+                  return 0L;
+                }
                 return null;
               }
             });
@@ -135,7 +151,9 @@ public class AbstractTableMetadataCqlExportTest {
 
   private static ByteBuffer encode(String... keysAndValues) {
     int size = 4;
-    for (String s : keysAndValues) size += 4 + s.getBytes(UTF_8).length;
+    for (String s : keysAndValues) {
+      size += 4 + s.getBytes(UTF_8).length;
+    }
     ByteBuffer buffer = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
     buffer.putInt(keysAndValues.length / 2);
     for (String s : keysAndValues) {
