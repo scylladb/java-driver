@@ -363,12 +363,12 @@ public abstract class AbstractTableMetadata {
     for (Map.Entry<String, String> entry : m.entrySet()) {
       if (first) first = false;
       else sb.append(", ");
-      sb.append('\'').append(entry.getKey()).append('\'');
+      sb.append(ParseUtils.quote(entry.getKey()));
       sb.append(" : ");
       try {
         sb.append(Integer.parseInt(entry.getValue()));
       } catch (NumberFormatException e) {
-        sb.append('\'').append(entry.getValue()).append('\'');
+        sb.append(ParseUtils.quote(entry.getValue()));
       }
     }
     sb.append(" }");
