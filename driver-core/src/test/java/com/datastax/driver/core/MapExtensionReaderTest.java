@@ -19,6 +19,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Matchers.anyString;
 import static org.mockito.Matchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,9 +29,33 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Collections;
 import java.util.Map;
+import org.apache.log4j.Level;
+import org.apache.log4j.Logger;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class MapExtensionReaderTest {
+
+  private MemoryAppender appender;
+  private Logger logger;
+  private Level originalLevel;
+
+  @BeforeMethod(groups = "unit")
+  public void startCapturingLogs() {
+    logger = Logger.getLogger(TableOptionsMetadata.class);
+    originalLevel = logger.getLevel();
+    logger.setLevel(Level.WARN);
+    appender = new MemoryAppender();
+    logger.addAppender(appender);
+  }
+
+  @AfterMethod(groups = "unit", alwaysRun = true)
+  public void stopCapturingLogs() {
+    logger.removeAppender(appender);
+    logger.setLevel(originalLevel);
+  }
 
   @Test(groups = "unit")
   public void should_parse_empty_map() {
@@ -125,6 +151,28 @@ public class MapExtensionReaderTest {
   }
 
   @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_huge_string_length_before_allocating() {
+    // Allocating first would throw OutOfMemoryError, which callers' catch (RuntimeException) misses
+    new MapExtensionReader(ints(1, 0x7FFFFFFF)).parse();
+  }
+
+  @DataProvider(name = "truncatedIntSizes")
+  public static Object[][] truncatedIntSizes() {
+    return new Object[][] {{1}, {2}, {3}};
+  }
+
+  @Test(
+      groups = "unit",
+      dataProvider = "truncatedIntSizes",
+      expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_truncated_int(int remaining) {
+    ByteBuffer raw = ByteBuffer.allocate(4 + remaining).order(ByteOrder.LITTLE_ENDIAN);
+    raw.putInt(0, 1);
+
+    new MapExtensionReader(raw).parse();
+  }
+
+  @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
   public void should_reject_negative_string_length() {
     new MapExtensionReader(ints(1, -1)).parse();
   }
@@ -204,6 +252,26 @@ public class MapExtensionReaderTest {
   }
 
   @Test(groups = "unit")
+  public void should_name_table_when_skipping_malformed_map_extension() {
+    new TableOptionsMetadata(
+        rowWithExtensions(ImmutableMap.of("cdc", ints(1, 10)), "table_name", "tbl"),
+        false,
+        VersionNumber.parse("3.0.0"));
+
+    assertThat(appender.get()).contains("Skipping malformed 'cdc' extension of table ks.tbl");
+  }
+
+  @Test(groups = "unit")
+  public void should_name_view_when_skipping_malformed_map_extension() {
+    new TableOptionsMetadata(
+        rowWithExtensions(ImmutableMap.of("cdc", ints(1, 10)), "view_name", "mv"),
+        false,
+        VersionNumber.parse("3.0.0"));
+
+    assertThat(appender.get()).contains("Skipping malformed 'cdc' extension of view ks.mv");
+  }
+
+  @Test(groups = "unit")
   public void should_keep_valid_map_extensions_when_one_is_malformed() {
     Map<String, ByteBuffer> extensions =
         ImmutableMap.of(
@@ -242,6 +310,27 @@ public class MapExtensionReaderTest {
     when(row.getMap(anyString(), eq(String.class), eq(String.class)))
         .thenReturn(Collections.<String, String>emptyMap());
     when(row.getMap("extensions", String.class, ByteBuffer.class)).thenReturn(extensions);
+    return row;
+  }
+
+  private static Row rowWithExtensions(
+      Map<String, ByteBuffer> extensions, String nameColumn, String name) {
+    Row row = rowWithExtensions(extensions);
+    String table = "view_name".equals(nameColumn) ? "views" : "tables";
+    ColumnDefinitions.Definition[] definitions = {
+      new ColumnDefinitions.Definition("system_schema", table, "keyspace_name", DataType.text()),
+      new ColumnDefinitions.Definition("system_schema", table, nameColumn, DataType.text())
+    };
+    when(row.getColumnDefinitions())
+        .thenReturn(new ColumnDefinitions(definitions, CodecRegistry.DEFAULT_INSTANCE));
+    // Like a real row, reject columns the row does not have.
+    IllegalArgumentException notAColumn = new IllegalArgumentException("not a column of this row");
+    doThrow(notAColumn).when(row).getString(anyString());
+    doThrow(notAColumn).when(row).isNull(anyString());
+    doReturn("ks").when(row).getString("keyspace_name");
+    doReturn(name).when(row).getString(nameColumn);
+    doReturn(false).when(row).isNull("keyspace_name");
+    doReturn(false).when(row).isNull(nameColumn);
     return row;
   }
 

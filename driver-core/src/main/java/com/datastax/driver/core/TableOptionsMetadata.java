@@ -57,6 +57,8 @@ public class TableOptionsMetadata {
   private static final String MAX_INDEX_INTERVAL = "max_index_interval";
   private static final String CRC_CHECK_CHANCE = "crc_check_chance";
   private static final String EXTENSIONS = "extensions";
+  private static final String TABLE_NAME = "table_name";
+  private static final String VIEW_NAME = "view_name";
   private static final String CDC = "cdc";
   private static final String SCYLLA_CDC_EXTENSION = "cdc";
   private static final String SCYLLA_ENCRYPTION_OPTIONS_EXTENSION = "scylla_encryption_options";
@@ -213,7 +215,14 @@ public class TableOptionsMetadata {
           Map<String, String> extensionInfo = new MapExtensionReader(rawExtensionInfo).parse();
           mapExtensionsBuilder.put(mapExtension, extensionInfo);
         } catch (RuntimeException e) {
-          logger.warn("Skipping malformed '{}' table extension", mapExtension, e);
+          boolean isView = !isNullOrAbsent(row, VIEW_NAME);
+          logger.warn(
+              "Skipping malformed '{}' extension of {} {}.{}",
+              mapExtension,
+              isView ? "view" : "table",
+              stringOrNull(row, KeyspaceMetadata.KS_NAME),
+              stringOrNull(row, isView ? VIEW_NAME : TABLE_NAME),
+              e);
         }
       }
     }
@@ -228,6 +237,10 @@ public class TableOptionsMetadata {
 
   private static boolean isNullOrAbsent(Row row, String name) {
     return row.getColumnDefinitions().getIndexOf(name) < 0 || row.isNull(name);
+  }
+
+  private static String stringOrNull(Row row, String name) {
+    return isNullOrAbsent(row, name) ? null : row.getString(name);
   }
 
   /**
