@@ -12,7 +12,7 @@
   },
   "packageRules": [
     {
-      "description": "Update docs Python dependencies together, including transitive dependencies through lock file maintenance",
+      "description": "Update docs Python dependencies together, including transitive ones",
       "matchManagers": [
         "pep621"
       ],
@@ -24,7 +24,7 @@
       "groupName": "docs"
     },
     {
-      "description": "Keep the docs Python requirement aligned with the documentation build environment",
+      "description": "Keep the docs Python requirement aligned with the docs build environment",
       "matchManagers": [
         "pep621"
       ],
