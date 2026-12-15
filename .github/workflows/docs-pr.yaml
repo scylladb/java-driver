@@ -10,7 +10,6 @@ on:
     - 'docs/**'
     - 'faq/**'
     - 'manual/**'
-    - 'changelog/**'
     - 'upgrade_guide/**'
 
 jobs:

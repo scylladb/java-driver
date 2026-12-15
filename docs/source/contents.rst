@@ -7,4 +7,3 @@
    manual/*
    upgrade_guide/*
    faq/*
-   changelog/*
