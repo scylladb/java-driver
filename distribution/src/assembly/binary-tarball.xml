@@ -170,9 +170,6 @@
       </includes>
     </fileSet>
     <fileSet>
-      <directory>../changelog</directory>
-    </fileSet>
-    <fileSet>
       <directory>../faq</directory>
     </fileSet>
     <fileSet>
