@@ -544,8 +544,11 @@ public class HostConnectionPoolTest extends ScassandraTestBase.PerClassCluster {
       assertThat(extra.get().isDefunct()).isFalse();
       assertPoolSize(pool, 1);
     } finally {
-      MockRequest.completeAll(allRequests);
-      cluster.close();
+      try {
+        MockRequest.completeAll(allRequests);
+      } finally {
+        cluster.close();
+      }
     }
   }
 
