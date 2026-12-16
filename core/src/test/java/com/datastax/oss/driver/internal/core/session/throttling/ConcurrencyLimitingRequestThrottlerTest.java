@@ -750,6 +750,8 @@ public class ConcurrencyLimitingRequestThrottlerTest {
 
     // The newly enqueued request is removed instead of staying behind with a claimed permit.
     assertThat(throttler.getQueue()).isEmpty();
+    // The queued request was admitted (its permit was claimed by drainQueue) before its callback
+    // threw, so that one permit stays with it; the incoming request was never admitted.
     assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
   }
 }

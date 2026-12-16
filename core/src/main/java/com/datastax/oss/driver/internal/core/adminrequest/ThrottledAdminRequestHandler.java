@@ -203,23 +203,11 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   }
 
   /**
-   * Returns the permit of a request that was admitted after it had already completed. Called at
-   * most once, from the admission path and the registration-failure path.
+   * Releases the permit of a request whose admission arrives after the result already completed
+   * (e.g. registration failed on another thread while the admission was being handed over).
    */
   private void releaseThrottlerAfterCompletion() {
-    if (!throttlerReleased.compareAndSet(false, true)) {
-      return;
-    }
-    result.whenComplete(
-        (ignored, error) -> {
-          if (error instanceof DriverTimeoutException) {
-            throttler.signalTimeout(this);
-          } else if (error != null) {
-            throttler.signalError(this, error);
-          } else {
-            throttler.signalSuccess(this);
-          }
-        });
+    result.whenComplete((ignored, error) -> releaseThrottler(error));
   }
 
   private void cancelExternalReservation() {
@@ -232,7 +220,7 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   protected boolean setFinalResult(ResultT result) {
     boolean wasSet = super.setFinalResult(result);
     if (wasSet) {
-      throttler.signalSuccess(this);
+      releaseThrottler(null);
     }
     return wasSet;
   }
@@ -241,22 +229,44 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   protected boolean setFinalError(Throwable error) {
     boolean wasSet = super.setFinalError(error);
     if (wasSet) {
-      if (error instanceof DriverTimeoutException) {
-        throttler.signalTimeout(this);
-      } else if (admitted) {
-        try {
-          throttler.signalError(this, error);
-        } catch (Throwable cleanupFailure) {
-          if (error instanceof java.lang.Error) {
-            if (cleanupFailure != error) {
-              error.addSuppressed(cleanupFailure);
-            }
-            throw (java.lang.Error) error;
-          }
-          throw cleanupFailure;
-        }
-      }
+      releaseThrottler(error);
     }
     return wasSet;
+  }
+
+  /**
+   * Returns this request's permit at most once, whichever completion path wins. Every release
+   * (normal completion, timeout, error, and the admission-after-completion hand-off) goes through
+   * here, so a normal completion racing with the registration-failure path cannot release twice.
+   */
+  private void releaseThrottler(Throwable error) {
+    if (error instanceof DriverTimeoutException) {
+      if (throttlerReleased.compareAndSet(false, true)) {
+        throttler.signalTimeout(this);
+      }
+      return;
+    }
+    if (!admitted) {
+      // No permit has been handed over yet; the admission path releases after completion.
+      return;
+    }
+    if (!throttlerReleased.compareAndSet(false, true)) {
+      return;
+    }
+    if (error == null) {
+      throttler.signalSuccess(this);
+      return;
+    }
+    try {
+      throttler.signalError(this, error);
+    } catch (Throwable cleanupFailure) {
+      if (error instanceof java.lang.Error) {
+        if (cleanupFailure != error) {
+          error.addSuppressed(cleanupFailure);
+        }
+        throw (java.lang.Error) error;
+      }
+      throw cleanupFailure;
+    }
   }
 }
