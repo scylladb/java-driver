@@ -19,18 +19,43 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Matchers.anyString;
 import static org.mockito.Matchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
-import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Collections;
 import java.util.Map;
+import org.apache.log4j.Level;
+import org.apache.log4j.Logger;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class MapExtensionReaderTest {
+
+  private MemoryAppender appender;
+  private Logger logger;
+  private Level originalLevel;
+
+  @BeforeMethod(groups = "unit")
+  public void startCapturingLogs() {
+    logger = Logger.getLogger(TableOptionsMetadata.class);
+    originalLevel = logger.getLevel();
+    logger.setLevel(Level.WARN);
+    appender = new MemoryAppender();
+    logger.addAppender(appender);
+  }
+
+  @AfterMethod(groups = "unit", alwaysRun = true)
+  public void stopCapturingLogs() {
+    logger.removeAppender(appender);
+    logger.setLevel(originalLevel);
+  }
 
   @Test(groups = "unit")
   public void should_parse_empty_map() {
@@ -107,36 +132,54 @@ public class MapExtensionReaderTest {
     new MapExtensionReader(ints(-1)).parse();
   }
 
-  @Test(groups = "unit", expectedExceptions = BufferUnderflowException.class)
-  public void should_fail_on_empty_buffer() {
-    // Pins current behaviour (#1174): a malformed extension escapes as an unchecked exception
+  @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_empty_buffer() {
     new MapExtensionReader(ByteBuffer.allocate(0)).parse();
   }
 
-  @Test(groups = "unit", expectedExceptions = BufferUnderflowException.class)
-  public void should_fail_when_count_exceeds_entries() {
-    // Pins current behaviour (#1174): a malformed extension escapes as an unchecked exception
+  @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_count_exceeding_entries() {
     ByteBuffer raw = encode("k", "v");
     raw.order(ByteOrder.LITTLE_ENDIAN).putInt(0, 2);
 
     new MapExtensionReader(raw).parse();
   }
 
-  @Test(groups = "unit", expectedExceptions = BufferUnderflowException.class)
-  public void should_fail_when_string_is_truncated() {
-    // Pins current behaviour (#1174): a malformed extension escapes as an unchecked exception
+  @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_truncated_string() {
     new MapExtensionReader(ints(1, 10)).parse();
   }
 
-  @Test(groups = "unit", expectedExceptions = NegativeArraySizeException.class)
-  public void should_fail_on_negative_string_length() {
-    // Pins current behaviour (#1174): a negative string length is not validated like the count
+  @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_huge_string_length_before_allocating() {
+    // Allocating first would throw OutOfMemoryError, which callers' catch (RuntimeException) misses
+    new MapExtensionReader(ints(1, 0x7FFFFFFF)).parse();
+  }
+
+  @DataProvider(name = "truncatedIntSizes")
+  public static Object[][] truncatedIntSizes() {
+    return new Object[][] {{1}, {2}, {3}};
+  }
+
+  @Test(
+      groups = "unit",
+      dataProvider = "truncatedIntSizes",
+      expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_truncated_int(int remaining) {
+    ByteBuffer raw = ByteBuffer.allocate(4 + remaining).order(ByteOrder.LITTLE_ENDIAN);
+    raw.putInt(0, 1);
+
+    new MapExtensionReader(raw).parse();
+  }
+
+  @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
+  public void should_reject_negative_string_length() {
     new MapExtensionReader(ints(1, -1)).parse();
   }
 
   @Test(groups = "unit", expectedExceptions = IllegalArgumentException.class)
   public void should_fail_on_duplicate_keys() {
-    // Pins current behaviour (#1174): duplicate keys escape from ImmutableMap.Builder.build()
+    // Duplicate keys are rejected by ImmutableMap.Builder.build(); the parser does not dedupe them
     new MapExtensionReader(encode("k", "v1", "k", "v2")).parse();
   }
 
@@ -194,13 +237,71 @@ public class MapExtensionReaderTest {
     assertThat(options.getScyllaAlternatorTags()).isNull();
   }
 
-  @Test(groups = "unit", expectedExceptions = BufferUnderflowException.class)
-  public void should_fail_table_options_on_malformed_map_extension() {
-    // Pins current behaviour (#1174): the exception escapes the constructor, and callers then drop
-    // all table options (getOptions() == null)
+  @Test(groups = "unit")
+  public void should_skip_malformed_map_extension_in_table_options() {
     Map<String, ByteBuffer> extensions = ImmutableMap.of("cdc", ints(1, 10));
 
-    new TableOptionsMetadata(rowWithExtensions(extensions), false, VersionNumber.parse("3.0.0"));
+    TableOptionsMetadata options =
+        new TableOptionsMetadata(
+            rowWithExtensions(extensions), false, VersionNumber.parse("3.0.0"));
+
+    assertThat(options.getMapExtensions()).isEmpty();
+    assertThat(options.getExtensions()).isEqualTo(extensions);
+    assertThat(options.isScyllaCDC()).isFalse();
+    assertThat(options.getScyllaCDCOptions()).isNull();
+  }
+
+  @Test(groups = "unit")
+  public void should_name_table_when_skipping_malformed_map_extension() {
+    new TableOptionsMetadata(
+        rowWithExtensions(ImmutableMap.of("cdc", ints(1, 10)), "table_name", "tbl"),
+        false,
+        VersionNumber.parse("3.0.0"));
+
+    assertThat(appender.get()).contains("Skipping malformed 'cdc' extension of table ks.tbl");
+  }
+
+  @Test(groups = "unit")
+  public void should_name_view_when_skipping_malformed_map_extension() {
+    new TableOptionsMetadata(
+        rowWithExtensions(ImmutableMap.of("cdc", ints(1, 10)), "view_name", "mv"),
+        false,
+        VersionNumber.parse("3.0.0"));
+
+    assertThat(appender.get()).contains("Skipping malformed 'cdc' extension of view ks.mv");
+  }
+
+  @Test(groups = "unit")
+  public void should_keep_valid_map_extensions_when_one_is_malformed() {
+    Map<String, ByteBuffer> extensions =
+        ImmutableMap.of(
+            "cdc", ints(1, 10),
+            "scylla_tags", encode("owner", "team-a"));
+
+    TableOptionsMetadata options =
+        new TableOptionsMetadata(
+            rowWithExtensions(extensions), false, VersionNumber.parse("3.0.0"));
+
+    assertThat(options.getMapExtensions())
+        .isEqualTo(ImmutableMap.of("scylla_tags", ImmutableMap.of("owner", "team-a")));
+    assertThat(options.getExtensions()).isEqualTo(extensions);
+    assertThat(options.isScyllaCDC()).isFalse();
+    assertThat(options.getScyllaCDCOptions()).isNull();
+    assertThat(options.getScyllaAlternatorTags()).isEqualTo(ImmutableMap.of("owner", "team-a"));
+  }
+
+  @Test(groups = "unit")
+  public void should_skip_duplicate_key_map_extension_in_table_options() {
+    Map<String, ByteBuffer> extensions =
+        ImmutableMap.of("cdc", encode("enabled", "true", "enabled", "false"));
+
+    TableOptionsMetadata options =
+        new TableOptionsMetadata(
+            rowWithExtensions(extensions), false, VersionNumber.parse("3.0.0"));
+
+    assertThat(options.getMapExtensions()).isEmpty();
+    assertThat(options.getExtensions()).isEqualTo(extensions);
+    assertThat(options.isScyllaCDC()).isFalse();
   }
 
   private static Row rowWithExtensions(Map<String, ByteBuffer> extensions) {
@@ -209,6 +310,27 @@ public class MapExtensionReaderTest {
     when(row.getMap(anyString(), eq(String.class), eq(String.class)))
         .thenReturn(Collections.<String, String>emptyMap());
     when(row.getMap("extensions", String.class, ByteBuffer.class)).thenReturn(extensions);
+    return row;
+  }
+
+  private static Row rowWithExtensions(
+      Map<String, ByteBuffer> extensions, String nameColumn, String name) {
+    Row row = rowWithExtensions(extensions);
+    String table = "view_name".equals(nameColumn) ? "views" : "tables";
+    ColumnDefinitions.Definition[] definitions = {
+      new ColumnDefinitions.Definition("system_schema", table, "keyspace_name", DataType.text()),
+      new ColumnDefinitions.Definition("system_schema", table, nameColumn, DataType.text())
+    };
+    when(row.getColumnDefinitions())
+        .thenReturn(new ColumnDefinitions(definitions, CodecRegistry.DEFAULT_INSTANCE));
+    // Like a real row, reject columns the row does not have.
+    IllegalArgumentException notAColumn = new IllegalArgumentException("not a column of this row");
+    doThrow(notAColumn).when(row).getString(anyString());
+    doThrow(notAColumn).when(row).isNull(anyString());
+    doReturn("ks").when(row).getString("keyspace_name");
+    doReturn(name).when(row).getString(nameColumn);
+    doReturn(false).when(row).isNull("keyspace_name");
+    doReturn(false).when(row).isNull(nameColumn);
     return row;
   }
 

@@ -27,8 +27,12 @@ import com.datastax.driver.core.utils.MoreObjects;
 import com.google.common.collect.ImmutableMap;
 import java.nio.ByteBuffer;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class TableOptionsMetadata {
+
+  private static final Logger logger = LoggerFactory.getLogger(TableOptionsMetadata.class);
 
   private static final String COMMENT = "comment";
   private static final String READ_REPAIR_CHANCE = "read_repair_chance";
@@ -53,6 +57,8 @@ public class TableOptionsMetadata {
   private static final String MAX_INDEX_INTERVAL = "max_index_interval";
   private static final String CRC_CHECK_CHANCE = "crc_check_chance";
   private static final String EXTENSIONS = "extensions";
+  private static final String TABLE_NAME = "table_name";
+  private static final String VIEW_NAME = "view_name";
   private static final String CDC = "cdc";
   private static final String SCYLLA_CDC_EXTENSION = "cdc";
   private static final String SCYLLA_ENCRYPTION_OPTIONS_EXTENSION = "scylla_encryption_options";
@@ -205,8 +211,19 @@ public class TableOptionsMetadata {
     for (String mapExtension : MAP_EXTENSIONS) {
       ByteBuffer rawExtensionInfo = this.extensions.get(mapExtension);
       if (rawExtensionInfo != null) {
-        Map<String, String> extensionInfo = new MapExtensionReader(rawExtensionInfo).parse();
-        mapExtensionsBuilder.put(mapExtension, extensionInfo);
+        try {
+          Map<String, String> extensionInfo = new MapExtensionReader(rawExtensionInfo).parse();
+          mapExtensionsBuilder.put(mapExtension, extensionInfo);
+        } catch (RuntimeException e) {
+          boolean isView = !isNullOrAbsent(row, VIEW_NAME);
+          logger.warn(
+              "Skipping malformed '{}' extension of {} {}.{}",
+              mapExtension,
+              isView ? "view" : "table",
+              stringOrNull(row, KeyspaceMetadata.KS_NAME),
+              stringOrNull(row, isView ? VIEW_NAME : TABLE_NAME),
+              e);
+        }
       }
     }
     this.mapExtensions = mapExtensionsBuilder.build();
@@ -220,6 +237,10 @@ public class TableOptionsMetadata {
 
   private static boolean isNullOrAbsent(Row row, String name) {
     return row.getColumnDefinitions().getIndexOf(name) < 0 || row.isNull(name);
+  }
+
+  private static String stringOrNull(Row row, String name) {
+    return isNullOrAbsent(row, name) ? null : row.getString(name);
   }
 
   /**
@@ -463,6 +484,10 @@ public class TableOptionsMetadata {
   /**
    * Returns whether or not Scylla change data capture is enabled for this table.
    *
+   * <p>Returns {@code false} if the CDC extension is absent, and also if it is present but
+   * malformed: malformed map extensions are skipped, so they are indistinguishable from absent ones
+   * here.
+   *
    * @return whether or not Scylla change data capture is enabled for this table.
    */
   public boolean isScyllaCDC() {
@@ -470,26 +495,33 @@ public class TableOptionsMetadata {
   }
 
   /**
-   * Returns the options of Scylla Change Data Capture (CDC) for this table or @{code null} if CDC
+   * Returns the options of Scylla Change Data Capture (CDC) for this table or {@code null} if CDC
    * is disabled on this table.
+   *
+   * <p>Returns {@code null} also if the CDC extension is present but malformed: malformed map
+   * extensions are skipped, so they are indistinguishable from absent ones here.
    *
    * @see <a href="https://docs.scylladb.com/using-scylla/cdc/#cdc-parameters">Scylla CDC
    *     Parameters</a>
-   * @return the options of Scylla Change Data Capture (CDC) for this table or @{code null} if CDC
-   *     is disabled on this table.
+   * @return the options of Scylla Change Data Capture (CDC) for this table or {@code null} if CDC
+   *     is disabled on this table, or if the CDC extension is present but malformed.
    */
   public Map<String, String> getScyllaCDCOptions() {
     return mapExtensions.get(SCYLLA_CDC_EXTENSION);
   }
 
   /**
-   * Returns the options of Scylla Encryption at Rest for this table or @{code null} if Scylla
+   * Returns the options of Scylla Encryption at Rest for this table or {@code null} if Scylla
    * Encryption at Rest is disabled on this table.
+   *
+   * <p>Returns {@code null} also if the encryption extension is present but malformed: malformed
+   * map extensions are skipped, so they are indistinguishable from absent ones here.
    *
    * @see <a href="https://docs.scylladb.com/operating-scylla/security/encryption-at-rest/">Scylla
    *     Encryption at Rest</a>
-   * @return the options of Scylla Encryption at Rest for this table or @{code null} if Scylla
-   *     Encryption at Rest is disabled on this table.
+   * @return the options of Scylla Encryption at Rest for this table or {@code null} if Scylla
+   *     Encryption at Rest is disabled on this table, or if the encryption extension is present but
+   *     malformed.
    */
   public Map<String, String> getScyllaEncryptionOptions() {
     return mapExtensions.get(SCYLLA_ENCRYPTION_OPTIONS_EXTENSION);
