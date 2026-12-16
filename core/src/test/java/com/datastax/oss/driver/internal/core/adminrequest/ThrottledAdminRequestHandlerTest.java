@@ -51,6 +51,9 @@ import io.netty.util.concurrent.ImmediateEventExecutor;
 import io.netty.util.concurrent.Promise;
 import io.netty.util.concurrent.ScheduledFuture;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Before;
@@ -291,6 +294,50 @@ public class ThrottledAdminRequestHandlerTest {
     assertThatThrownBy(handler::start).isSameAs(failure);
 
     verify(throttler).signalError(handler, failure);
+    assertThatStage(handler.result).isFailed(error -> assertThat(error).isSameAs(failure));
+  }
+
+  @Test
+  public void should_not_write_when_external_reservation_is_cancelled_during_admission()
+      throws Exception {
+    ThrottledAdminRequestHandler<AdminResult> handler = newHandler(Duration.ofSeconds(1));
+    CountDownLatch enteredMetric = new CountDownLatch(1);
+    CountDownLatch releaseMetric = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              enteredMetric.countDown();
+              assertThat(releaseMetric.await(10, TimeUnit.SECONDS)).isTrue();
+              return null;
+            })
+        .when(metricUpdater)
+        .updateTimer(
+            eq(DefaultSessionMetric.THROTTLING_DELAY),
+            isNull(),
+            anyLong(),
+            eq(TimeUnit.NANOSECONDS));
+
+    RuntimeException failure = new RuntimeException("mock failure");
+    doThrow(failure).when(throttler).register(handler);
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      java.util.concurrent.Future<?> admission = pool.submit(() -> handler.onThrottleReady(true));
+      assertThat(enteredMetric.await(10, TimeUnit.SECONDS)).isTrue();
+
+      // start() fails and returns the caller-owned reservation while the admission thread is
+      // paused after its result check and before it writes.
+      assertThatThrownBy(handler::start).isSameAs(failure);
+      assertThat(availableIds.get()).isEqualTo(1);
+
+      releaseMetric.countDown();
+      admission.get(10, TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+
+    verify(channel, never()).write(any(), anyBoolean(), anyMap(), any());
+    verify(throttler).signalError(handler, failure);
+    assertThat(availableIds.get()).isEqualTo(1);
     assertThatStage(handler.result).isFailed(error -> assertThat(error).isSameAs(failure));
   }
 

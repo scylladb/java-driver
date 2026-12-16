@@ -108,6 +108,7 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   private volatile boolean admitted;
   private final AtomicBoolean throttlerReleased = new AtomicBoolean();
   private final AtomicBoolean holdsExternalReservation;
+  private final boolean callerReservation;
 
   protected ThrottledAdminRequestHandler(
       DriverChannel channel,
@@ -132,6 +133,7 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
     this.startTimeNanos = System.nanoTime();
     this.throttler = throttler;
     this.metricUpdater = metricUpdater;
+    this.callerReservation = !shouldPreAcquireId;
     this.holdsExternalReservation = new AtomicBoolean(!shouldPreAcquireId);
   }
 
@@ -180,7 +182,14 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
             System.nanoTime() - startTimeNanos,
             TimeUnit.NANOSECONDS);
       }
-      holdsExternalReservation.set(false);
+      if (callerReservation && !holdsExternalReservation.compareAndSet(true, false)) {
+        // The caller-owned reservation was already returned (e.g. the registration-failure path
+        // on another thread cancelled it). Writing now would reuse a cancelled stream id and
+        // corrupt the channel's available-id accounting; the request was still admitted, so
+        // release its permit once the result completes.
+        releaseThrottlerAfterCompletion();
+        return;
+      }
       super.start();
     } catch (Throwable t) {
       cancelExternalReservation();
