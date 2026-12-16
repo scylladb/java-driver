@@ -754,4 +754,39 @@ public class ConcurrencyLimitingRequestThrottlerTest {
     // threw, so that one permit stays with it; the incoming request was never admitted.
     assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
   }
+
+  @Test
+  public void should_rethrow_drain_error_when_request_already_dequeued() throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE)).thenReturn(2);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+
+    Error fatal = new AssertionError("mock fatal error");
+    MockThrottled incoming =
+        new MockThrottled() {
+          @Override
+          public void onThrottleReady(boolean wasDelayed) {
+            throw fatal;
+          }
+        };
+
+    // Make register() take the enqueue path with capacity available: a concurrent registration
+    // may have incremented queueSize before its offer, leaving it non-zero on an empty queue.
+    Field concurrentField =
+        ConcurrencyLimitingRequestThrottler.class.getDeclaredField("concurrentRequests");
+    concurrentField.setAccessible(true);
+    ((AtomicInteger) concurrentField.get(throttler)).set(0);
+    Field sizeField = ConcurrencyLimitingRequestThrottler.class.getDeclaredField("queueSize");
+    sizeField.setAccessible(true);
+    ((AtomicInteger) sizeField.get(throttler)).set(1);
+
+    assertThatThrownBy(() -> throttler.register(incoming)).isSameAs(fatal);
+
+    // drainQueue polled the request before its callback threw, so remove() returned false and
+    // the permit it claimed stays with that request.
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+  }
 }
