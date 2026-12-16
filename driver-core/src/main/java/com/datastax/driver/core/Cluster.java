@@ -402,8 +402,9 @@ public class Cluster implements Closeable {
     init();
     final Session session = manager.newSession();
     ListenableFuture<Session> sessionInitialized = session.initAsync();
+    final ListenableFuture<Session> result;
     if (keyspace == null) {
-      return sessionInitialized;
+      result = sessionInitialized;
     } else {
       final String useQuery = "USE " + keyspace;
       ListenableFuture<ResultSet> keyspaceSet =
@@ -439,9 +440,21 @@ public class Cluster implements Closeable {
                 }
               },
               MoreExecutors.directExecutor());
-      return Futures.transform(
-          withErrorHandling, Functions.constant(session), MoreExecutors.directExecutor());
+      result =
+          Futures.transform(
+              withErrorHandling, Functions.constant(session), MoreExecutors.directExecutor());
     }
+    result.addListener(
+        new Runnable() {
+          @Override
+          public void run() {
+            if (result.isCancelled()) {
+              session.closeAsync();
+            }
+          }
+        },
+        MoreExecutors.directExecutor());
+    return result;
   }
 
   /**
