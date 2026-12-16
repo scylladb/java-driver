@@ -299,14 +299,16 @@ public class TabletMapTest {
   }
 
   @Test(groups = "unit")
-  public void should_not_consider_tablets_with_same_replicas_equal() {
+  public void should_consider_tablets_with_same_replicas_equal() {
     addTablet("ks", "a", 0L, 10L, HOST1_ID);
     addTablet("ks", "b", 0L, 10L, HOST1_ID);
 
-    // Pins current behaviour (#1176): HostShardPair lacks equals/hashCode, so Tablet equality is
-    // identity-based whenever a tablet has replicas.
-    assertThat(new HostShardPair(HOST1_ID, 1)).isNotEqualTo(new HostShardPair(HOST1_ID, 1));
-    assertThat(tablets("ks", "a").get(0)).isNotEqualTo(tablets("ks", "b").get(0));
+    // #1176: HostShardPair now has value semantics, so tablets parsed from identical payloads
+    // are equal and hash the same once they have replicas.
+    assertThat(new HostShardPair(HOST1_ID, 1)).isEqualTo(new HostShardPair(HOST1_ID, 1));
+    assertThat(tablets("ks", "a").get(0)).isEqualTo(tablets("ks", "b").get(0));
+    assertThat(tablets("ks", "a").get(0).hashCode())
+        .isEqualTo(tablets("ks", "b").get(0).hashCode());
   }
 
   @Test(groups = "unit")

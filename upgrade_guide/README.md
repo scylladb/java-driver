@@ -23,8 +23,9 @@ The purpose of this guide is to detail changes made by successive
 versions of the Java Driver.
 
 :::{note}
-Java Driver 3.x is in maintenance mode and receives critical bug fixes only. If you are moving to
-Java Driver 4.x rather than between 3.x versions, see the
+Java Driver 3.x is deprecated: critical fixes only from January 1, 2027, end of life Q2 2027.
+From January 1, 2027, it takes only critical bug fixes and security fixes, released as patch
+versions. If you are moving to Java Driver 4.x rather than between 3.x versions, see the
 [4.x migration guide](https://java-driver.docs.scylladb.com/stable/upgrade_guide/from_3x/) instead.
 :::
 

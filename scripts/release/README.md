@@ -138,7 +138,8 @@ baseline, compares the exact remote annotated tag object before and after public
 and requires the published Release's `immutable` flag before docs can run. No additional
 publisher credential is needed. GitHub Release metadata is created by Actions; its
 associated tag, commits, and Maven artifacts carry the Publisher GPG signatures.
-The 3.x Release does not replace the repository's latest Release. Historical targets
+The 3.x Release does not replace the repository's latest Release, and it starts with the
+README's deprecation policy and links to 4.x and its migration guide. Historical targets
 never push refs, create GitHub Releases, or publish docs.
 
 ## Partial release recovery and key rotation

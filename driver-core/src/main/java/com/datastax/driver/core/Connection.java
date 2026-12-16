@@ -905,9 +905,8 @@ class Connection {
         throw keyspaceBusyException();
       } else if (cause instanceof QueryValidationException) {
         throw (QueryValidationException) cause;
-      } else if (cause instanceof ConnectionException) {
-        throw defunct((ConnectionException) cause);
       } else if (cause instanceof OperationTimedOutException) {
+        // Checked before ConnectionException, which it extends.
         // Rethrow so that the caller doesn't try to use the connection, but do not defunct as we
         // don't want to mark down
         logger.warn(
@@ -915,6 +914,8 @@ class Connection {
                 + "This should not happen but is not critical (it will be retried)",
             this);
         throw new ConnectionException(endPoint, "Timeout while setting keyspace on connection");
+      } else if (cause instanceof ConnectionException) {
+        throw defunct((ConnectionException) cause);
       } else {
         throw defunct(new ConnectionException(endPoint, "Error while setting keyspace", cause));
       }

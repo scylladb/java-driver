@@ -79,7 +79,6 @@ The current active versions are 3.0 and 3.1. Therefore:
 Before you send your pull request, make sure that:
 
 - you have a unit test that failed before the fix and succeeds after.
-- the fix is mentioned in `changelog/README.md`.
 - the commit message includes the reference of the github issue for 
   <a href="https://docs.github.com/en/issues/tracking-your-work-with-issues/linking-a-pull-request-to-an-issue">automatic linking</a>
   (example: `Fixes #1234`).

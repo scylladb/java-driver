@@ -106,6 +106,25 @@ class GitHubReleaseTests(unittest.TestCase):
                 self.assertIn('github.com/scylladb/java-driver', creates[0])
                 self.assertIn('--latest' if major == '4' else '--latest=false', creates[0])
                 self.assertNotIn('--draft', creates[0])
+                if major == '3':
+                    notes = creates[0][creates[0].index('--notes') + 1]
+                    self.assertEqual(notes, github_release.DEPRECATION_NOTICE)
+                    self.assertIn('/upgrade_guide/from_3x/', notes)
+                    self.assertTrue(notes.endswith('\n'))
+                else:
+                    self.assertNotIn('--notes', creates[0])
+
+    def test_deprecation_notice_matches_the_3x_readme(self):
+        readme = ' '.join(line.lstrip('> ') for line in (ROOT / 'README.md').read_text().splitlines())
+        for policy in ('critical fixes only from January 1, 2027, end of life Q2 2027.',
+                       'From January 1, 2027, the 3.x line takes only critical bug fixes and security '
+                       'fixes, released as patch versions. It gets no new minor versions and no further '
+                       'merges from the upstream driver.',
+                       'please migrate to [Scylla Java Driver 4.x]'
+                       '(https://github.com/scylladb/java-driver/tree/scylla-4.x)',
+                       'https://java-driver.docs.scylladb.com/stable/upgrade_guide/from_3x/'):
+            self.assertIn(policy, github_release.DEPRECATION_NOTICE)
+            self.assertIn(policy, readme)
 
     def test_unsigned_or_foreign_preparation_stops_before_any_github_request(self):
         with self.fixture() as (root, _, verify):

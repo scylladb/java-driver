@@ -277,7 +277,7 @@ jobs:
         if: failure()
         with:
           name: ccm-log-cassandra-${{ matrix.java-version }}-${{ matrix.cassandra-version }}
-          path: /tmp/ccm*/ccm*/node*/logs/*
+          path: /tmp/[0-9]*/ccm_*/node*/logs/*
 
       - name: Parse test results
         uses: mikepenz/action-junit-report@3585e9575db828022551b4231f165eb59a0e74e3 # v5.6.2
@@ -385,7 +385,7 @@ jobs:
         if: failure()
         with:
           name: ccm-log-scylla-${{ matrix.java-version }}-${{ matrix.scylla-version }}
-          path: /tmp/ccm*/ccm*/node*/logs/*
+          path: /tmp/[0-9]*/ccm_*/node*/logs/*
 
       - name: Parse test results
         uses: mikepenz/action-junit-report@3585e9575db828022551b4231f165eb59a0e74e3 # v5.6.2

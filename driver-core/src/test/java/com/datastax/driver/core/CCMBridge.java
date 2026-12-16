@@ -122,13 +122,16 @@ public class CCMBridge implements CCMAccess {
   /**
    * The environment variables to use when invoking CCM. Inherits the current processes environment,
    * but will also prepend to the PATH variable the value of the 'ccm.path' property and set
-   * JAVA_HOME variable to the 'ccm.java.home' variable.
+   * JAVA_HOME variable to the 'ccm.java.home' variable. Unless already set, it also sets
+   * CASSANDRA_LIBJEMALLOC (see {@link #disableJemallocSearch}).
    *
    * <p>At times it is necessary to use a separate java install for CCM then what is being used for
    * running tests. For example, if you want to run tests with JDK 6 but against Cassandra 2.0,
    * which requires JDK 7.
+   *
+   * <p>Package-private so a unit test can check what ccm is given.
    */
-  private static final Map<String, String> ENVIRONMENT_MAP;
+  static final Map<String, String> ENVIRONMENT_MAP;
 
   /**
    * A mapping of full DSE versions to their C* counterpart. This is not meant to be comprehensive.
@@ -250,6 +253,7 @@ public class CCMBridge implements CCMAccess {
     if (ccmJavaHome != null) {
       envMap.put("JAVA_HOME", ccmJavaHome);
     }
+    disableJemallocSearch(envMap);
     ENVIRONMENT_MAP = ImmutableMap.copyOf(envMap);
 
     if (isDse()) {
@@ -275,6 +279,18 @@ public class CCMBridge implements CCMAccess {
           "Tests requiring CCM will by default use Cassandra version {} (install arguments: {})",
           GLOBAL_CASSANDRA_VERSION_NUMBER,
           CASSANDRA_INSTALL_ARGS);
+    }
+  }
+
+  /**
+   * Turns off the jemalloc preload of Cassandra's launcher unless the environment already sets it.
+   * Before it starts the JVM, {@code bin/cassandra} looks for jemalloc by walking every library
+   * directory, and on a fresh CI runner that walk alone can outlast ccm's 60 s start timeout
+   * (#1566).
+   */
+  static void disableJemallocSearch(Map<String, String> env) {
+    if (!env.containsKey("CASSANDRA_LIBJEMALLOC")) {
+      env.put("CASSANDRA_LIBJEMALLOC", "-");
     }
   }
 
@@ -786,19 +802,31 @@ public class CCMBridge implements CCMAccess {
 
   @Override
   public void updateConfig(Map<String, Object> configs) {
-    VersionNumber cassandraVersion = getCassandraVersion();
-    for (Map.Entry<String, Object> entry : configs.entrySet()) {
+    String updateString = buildUpdateConfArgs(configs, getCassandraVersion());
+    if (updateString.isEmpty()) {
+      return;
+    }
+    // A single ccm invocation for all entries: each call rewrites the yaml of every node.
+    execute(CCM_COMMAND + " updateconf %s", updateString);
+  }
 
+  /**
+   * Translates each entry for the given Cassandra version and joins them into one argument list.
+   */
+  static String buildUpdateConfArgs(Map<String, Object> configs, VersionNumber cassandraVersion) {
+    StringBuilder confStr = new StringBuilder();
+    for (Map.Entry<String, Object> entry : configs.entrySet()) {
       String originalKey = entry.getKey();
       Object originalValue = entry.getValue();
-
-      String updateString =
-          String.join(
-              ":",
-              getConfigKey(originalKey, originalValue, cassandraVersion),
-              getConfigValue(originalKey, originalValue, cassandraVersion));
-      execute(CCM_COMMAND + " updateconf %s", updateString);
+      if (confStr.length() > 0) {
+        confStr.append(' ');
+      }
+      confStr
+          .append(getConfigKey(originalKey, originalValue, cassandraVersion))
+          .append(':')
+          .append(getConfigValue(originalKey, originalValue, cassandraVersion));
     }
+    return confStr.toString();
   }
 
   private static String IN_MS_STR = "_in_ms";
@@ -960,7 +988,8 @@ public class CCMBridge implements CCMAccess {
     return sw.toString();
   }
 
-  private String execute(String command, Object... args) {
+  // Package-private so a unit test can record the ccm command without launching a process.
+  String execute(String command, Object... args) {
     return execute(this.ccmDir, command, args);
   }
 
