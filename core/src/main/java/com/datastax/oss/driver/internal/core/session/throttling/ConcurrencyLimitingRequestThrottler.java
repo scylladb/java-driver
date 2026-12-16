@@ -269,6 +269,7 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
 
   @Nullable
   private Throttled onRequestDoneAndDequeNext() {
+    outer:
     while (!closed) {
       Throttled nextRequest = queue.poll();
       if (nextRequest != null) {
@@ -279,11 +280,14 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
       int afterRelease = concurrentRequests.decrementAndGet();
       // A request may have been enqueued after our poll() but before the decrement, and it
       // observed no free permit because the release had not happened yet. Take the permit back
-      // and hand it over instead of leaving the request stranded.
-      if (afterRelease < maxConcurrentRequests && !queue.isEmpty()) {
+      // and hand it over instead of leaving the request stranded. Another completion can move the
+      // count between the decrement and the CAS, so re-read it and keep trying while capacity is
+      // still available.
+      while (afterRelease < maxConcurrentRequests && !queue.isEmpty()) {
         if (concurrentRequests.compareAndSet(afterRelease, afterRelease + 1)) {
-          continue;
+          continue outer;
         }
+        afterRelease = concurrentRequests.get();
       }
       break;
     }
@@ -293,12 +297,13 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
   }
 
   /**
-   * Starts queued requests while capacity is available.
+   * Starts at most one queued request if a permit is available.
    *
-   * <p>Called after a request is enqueued: a completion that raced with the capacity check in
-   * {@link #register(Throttled)} can have drained the queue, or released its permit, before the new
-   * request became visible. In that case no active request is left to wake it, and it would sit in
-   * the queue until it timed out.
+   * <p>Called after a request is enqueued and from the rejection path: a completion that raced with
+   * the capacity check in {@link #register(Throttled)} can have drained the queue, or released its
+   * permit, before the new request became visible. In that case no active request is left to wake
+   * it, and it would wait until the next registration (or forever when the request timeout is
+   * disabled).
    */
   private void drainQueue() {
     while (!closed) {

@@ -106,6 +106,7 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   private final RequestThrottler throttler;
   private final SessionMetricUpdater metricUpdater;
   private volatile boolean admitted;
+  private final AtomicBoolean throttlerReleased = new AtomicBoolean();
   private final AtomicBoolean holdsExternalReservation;
 
   protected ThrottledAdminRequestHandler(
@@ -150,6 +151,11 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
       } else {
         // Registration failed before admission, so there is no throttler permit to release.
         super.setFinalError(t);
+        // Another thread may have dequeued and admitted this request while register() was
+        // throwing; the admission then transferred a permit to this request after all.
+        if (admitted) {
+          releaseThrottlerAfterCompletion();
+        }
       }
       throw t;
     }
@@ -159,6 +165,13 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   @Override
   public void onThrottleReady(boolean wasDelayed) {
     admitted = true;
+    if (result.isDone()) {
+      // The request already completed (e.g. register() failed on another thread while this
+      // admission was being handed over). Admission still transferred a permit, so return it
+      // instead of sending a request whose result is already set.
+      releaseThrottlerAfterCompletion();
+      return;
+    }
     try {
       if (wasDelayed) {
         metricUpdater.updateTimer(
@@ -187,6 +200,26 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
     cancelExternalReservation();
     metricUpdater.incrementCounter(DefaultSessionMetric.THROTTLING_ERRORS, null);
     setFinalError(error);
+  }
+
+  /**
+   * Returns the permit of a request that was admitted after it had already completed. Called at
+   * most once, from the admission path and the registration-failure path.
+   */
+  private void releaseThrottlerAfterCompletion() {
+    if (!throttlerReleased.compareAndSet(false, true)) {
+      return;
+    }
+    result.whenComplete(
+        (ignored, error) -> {
+          if (error instanceof DriverTimeoutException) {
+            throttler.signalTimeout(this);
+          } else if (error != null) {
+            throttler.signalError(this, error);
+          } else {
+            throttler.signalSuccess(this);
+          }
+        });
   }
 
   private void cancelExternalReservation() {

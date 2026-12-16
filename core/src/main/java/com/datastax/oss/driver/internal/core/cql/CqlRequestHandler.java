@@ -222,6 +222,11 @@ public class CqlRequestHandler implements Throttled {
         } else {
           // Registration failed before admission, so there is no throttler permit to release.
           setFinalErrorWithoutThrottlerRelease(initialStatement, t, null, -1);
+          // Another thread may have dequeued and admitted this request while register() was
+          // throwing; the admission then transferred a permit to this request after all.
+          if (admitted) {
+            releaseThrottlerForCompletedResult();
+          }
         }
         if (t instanceof java.lang.Error) {
           throw (java.lang.Error) t;
@@ -265,9 +270,10 @@ public class CqlRequestHandler implements Throttled {
       }
 
       sendRequest(initialStatement, null, queryPlan, 0, 0, true);
-      // sendRequest returns immediately when the result completed in the meantime (a timeout can
-      // fire between the check above and the call). Admitted requests own a permit, so finish the
-      // release here; the helper is idempotent through throttlerReleased.
+      // A timeout or cancellation already releases through setFinalError(), because admitted is set
+      // above. What is left is the constructor's setFinalErrorWithoutThrottlerRelease() in the
+      // foreign-Error race: an admitted request still owns a permit then, so finish the release
+      // here; the helper is idempotent through throttlerReleased.
       if (result.isDone()) {
         releaseThrottlerForCompletedResult();
       }

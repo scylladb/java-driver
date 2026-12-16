@@ -716,4 +716,40 @@ public class ConcurrencyLimitingRequestThrottlerTest {
     assertThat(throttler.getQueue()).isEmpty();
     assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
   }
+
+  @Test
+  public void should_remove_enqueued_request_when_drain_throws() throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE)).thenReturn(2);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+    MockThrottled active = new MockThrottled();
+    throttler.register(active);
+
+    Error fatal = new AssertionError("mock fatal error");
+    MockThrottled queued =
+        new MockThrottled() {
+          @Override
+          public void onThrottleReady(boolean wasDelayed) {
+            throw fatal;
+          }
+        };
+    throttler.register(queued);
+    assertThat(throttler.getQueue()).containsExactly(queued);
+
+    // Simulate a completion releasing the only permit while the request stays queued, so the
+    // next registration drains the queue and runs the queued request's failing callback.
+    Field concurrentRequests =
+        ConcurrencyLimitingRequestThrottler.class.getDeclaredField("concurrentRequests");
+    concurrentRequests.setAccessible(true);
+    ((AtomicInteger) concurrentRequests.get(throttler)).set(0);
+
+    MockThrottled incoming = new MockThrottled();
+    assertThatThrownBy(() -> throttler.register(incoming)).isSameAs(fatal);
+
+    // The newly enqueued request is removed instead of staying behind with a claimed permit.
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+  }
 }
