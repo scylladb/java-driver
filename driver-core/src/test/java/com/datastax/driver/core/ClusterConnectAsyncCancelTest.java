@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.ListenableFuture;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import org.scassandra.http.client.CurrentConnectionReport;
 import org.testng.annotations.Test;
 
 public class ClusterConnectAsyncCancelTest extends ScassandraTestBase {
@@ -55,14 +56,20 @@ public class ClusterConnectAsyncCancelTest extends ScassandraTestBase {
       }
       assertThat(cancelled).as("connectAsync future should be cancelled").isTrue();
 
+      assertThat(cluster.manager.sessions).isEmpty();
+      // Deregistration is synchronous; the pools' connections close asynchronously.
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-      while (!cluster.manager.sessions.isEmpty() && System.nanoTime() < deadline) {
+      while (serverConnections() > 1 && System.nanoTime() < deadline) {
         Thread.sleep(50);
       }
-      assertThat(cluster.manager.sessions).isEmpty();
+      assertThat(serverConnections()).as("only the control connection is left").isEqualTo(1);
     } finally {
       cluster.close();
     }
+  }
+
+  private int serverConnections() {
+    return ((CurrentConnectionReport) currentClient.getConnections()).getConnections().size();
   }
 
   @Test(groups = "short")
