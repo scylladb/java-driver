@@ -43,6 +43,7 @@ import com.datastax.oss.driver.api.core.NoNodeAvailableException;
 import com.datastax.oss.driver.api.core.NodeUnavailableException;
 import com.datastax.oss.driver.api.core.RequestThrottlingException;
 import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
+import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.api.core.connection.HeartbeatException;
 import com.datastax.oss.driver.api.core.cql.AsyncResultSet;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
@@ -478,6 +479,47 @@ public class CqlRequestHandlerTest extends CqlRequestHandlerTestBase {
       verify(throttler, never()).signalError(any(), any());
       verify(throttler, never()).signalTimeout(any());
       verify(throttler, never()).signalCancel(any());
+    }
+  }
+
+  @Test
+  public void should_release_throttler_before_running_failure_callbacks() throws Exception {
+    for (boolean queued : new boolean[] {false, true}) {
+      RequestHandlerTestHarness.Builder harnessBuilder = RequestHandlerTestHarness.builder();
+      harnessBuilder.customBehavior(node1);
+      try (RequestHandlerTestHarness harness = harnessBuilder.build()) {
+        DriverExecutionProfile profile = harness.getContext().getConfig().getDefaultProfile();
+        when(profile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+            .thenReturn(1);
+        when(profile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+            .thenReturn(queued ? 1 : 0);
+        ConcurrencyLimitingRequestThrottler throttler =
+            new ConcurrencyLimitingRequestThrottler(harness.getContext());
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        Throttled blocker = mock(Throttled.class);
+        if (queued) {
+          throttler.register(blocker);
+        }
+        CqlRequestHandler handler =
+            new CqlRequestHandler(
+                UNDEFINED_IDEMPOTENCE_STATEMENT,
+                harness.getSession(),
+                harness.getContext(),
+                "test");
+        Throttled retry = mock(Throttled.class);
+        handler.handle().whenComplete((result, error) -> throttler.register(retry));
+
+        CapturedTimeout timeout = harness.nextScheduledTimeout();
+        timeout.task().run(timeout);
+
+        assertThatStage(handler.handle())
+            .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+        verify(retry, never()).onThrottleFailure(any());
+        if (queued) {
+          throttler.signalSuccess(blocker);
+        }
+        verify(retry).onThrottleReady(queued);
+      }
     }
   }
 

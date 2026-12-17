@@ -453,6 +453,44 @@ public class CqlPrepareHandlerTest {
     }
   }
 
+  @Test
+  public void should_release_throttler_before_running_failure_callbacks() throws Exception {
+    for (boolean queued : new boolean[] {false, true}) {
+      RequestHandlerTestHarness.Builder harnessBuilder = RequestHandlerTestHarness.builder();
+      harnessBuilder.customBehavior(node1);
+      try (RequestHandlerTestHarness harness = harnessBuilder.build()) {
+        DriverExecutionProfile profile = harness.getContext().getConfig().getDefaultProfile();
+        when(profile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+            .thenReturn(1);
+        when(profile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+            .thenReturn(queued ? 1 : 0);
+        ConcurrencyLimitingRequestThrottler throttler =
+            new ConcurrencyLimitingRequestThrottler(harness.getContext());
+        when(harness.getContext().getRequestThrottler()).thenReturn(throttler);
+        Throttled blocker = mock(Throttled.class);
+        if (queued) {
+          throttler.register(blocker);
+        }
+        CqlPrepareHandler handler =
+            new CqlPrepareHandler(
+                PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test");
+        Throttled retry = mock(Throttled.class);
+        handler.handle().whenComplete((result, error) -> throttler.register(retry));
+
+        Timeout timeout = harness.nextScheduledTimeout();
+        timeout.task().run(timeout);
+
+        assertThatStage(handler.handle())
+            .isFailed(error -> assertThat(error).isInstanceOf(DriverTimeoutException.class));
+        verify(retry, never()).onThrottleFailure(any());
+        if (queued) {
+          throttler.signalSuccess(blocker);
+        }
+        verify(retry).onThrottleReady(queued);
+      }
+    }
+  }
+
   private static void completePrepare(
       RequestHandlerTestHarness harness, CqlPrepareHandler handler, boolean cancel)
       throws Exception {

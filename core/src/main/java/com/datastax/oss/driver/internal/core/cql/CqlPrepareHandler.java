@@ -486,12 +486,20 @@ public class CqlPrepareHandler implements Throttled {
   }
 
   private void setFinalError(Throwable error) {
-    if (result.completeExceptionally(error)) {
-      cancelTimeout();
-      if (initialCallback != null) {
-        initialCallback.cancel();
+    try {
+      // Release before completing: failure callbacks run inside completeExceptionally, and a
+      // request that they start must not count against this one.
+      if (!result.isDone()) {
+        releaseThrottler(error);
       }
-      releaseThrottler(error);
+    } finally {
+      // A failing release must not replace the outcome.
+      if (result.completeExceptionally(error)) {
+        cancelTimeout();
+        if (initialCallback != null) {
+          initialCallback.cancel();
+        }
+      }
     }
   }
 
