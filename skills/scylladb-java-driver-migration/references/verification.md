@@ -16,9 +16,15 @@ every section below, and report to the user what was checked and what was not.
 ```bash
 # Maven
 mvn dependency:tree | grep -E 'scylla-driver|cassandra-driver|com\.datastax\.oss:java-driver|org\.apache\.cassandra:java-driver'
-# Gradle
+# Gradle (single-project build)
 ./gradlew dependencies --configuration runtimeClasspath | grep -E 'scylla-driver|cassandra-driver|com\.datastax\.oss:java-driver|org\.apache\.cassandra:java-driver'
+# Gradle (multi-project build, once per subproject)
+./gradlew :<project>:dependencies --configuration runtimeClasspath | grep -E 'scylla-driver|cassandra-driver|com\.datastax\.oss:java-driver|org\.apache\.cassandra:java-driver'
 ```
+
+In a multi-project Gradle build, `./gradlew dependencies` at the root inspects only the root
+project, not its subprojects. List the subprojects with `./gradlew projects` and run the
+per-subproject command for each one that uses the driver.
 
 Check that the Maven or Gradle command itself succeeded first: a failed build also makes `grep`
 print nothing. Then the output must be empty. A hit means another dependency pulls in a driver;
