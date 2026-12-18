@@ -784,6 +784,7 @@ class ReleaseTests(unittest.TestCase):
     def test_disabled_gpg_profile(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            shutil.copytree(ROOT / ".github", root / ".github")
             for value in ("false", "no", "0", ""):
                 pom = (ROOT / "pom.xml").read_text().replace(
                     "<profiles>",
@@ -791,7 +792,9 @@ class ReleaseTests(unittest.TestCase):
                     f"<gpg.bestPractices>{value}</gpg.bestPractices></properties></profile>",
                 )
                 (root / "pom.xml").write_text(pom)
-                with self.subTest(value=value), self.assertRaises(guard.Unsafe):
+                with self.subTest(value=value), self.assertRaisesRegex(
+                    guard.Unsafe, "must not be disabled"
+                ):
                     guard.check_policy(root)
 
     def test_newer_central_versions(self):
