@@ -11,6 +11,13 @@ documentation for latest version through [Java Driver Docs](https://docs.scyllad
 A modern, feature-rich and highly tunable Java client library for Scylla and [Apache Cassandra®] \(2.1+),
 using exclusively Cassandra's binary protocol and Cassandra Query Language (CQL) v3.
 
+> **Warning:** Starting in 4.19.4.1, the default request consistency level changed from
+> `LOCAL_ONE` to `LOCAL_QUORUM`. Requests that rely on the default now require a quorum of
+> replicas in the local datacenter and can fail when a local quorum is unavailable. To retain the
+> previous request consistency level, explicitly set
+> `datastax-java-driver.basic.request.consistency = LOCAL_ONE`. See the
+> [upgrade guide](upgrade_guide/) for details.
+
 [Java Driver Docs]: https://java-driver.docs.scylladb.com/
 [Scylla]: https://scylladb.com/
 
