@@ -964,6 +964,7 @@ public class CCMTestsSupport {
         ccm.start();
       } catch (Exception e) {
         errorOut();
+        CCMCache.remove(ccmBuilder);
         fail(e.getMessage());
       }
       LOGGER.debug("Using {}", ccm);

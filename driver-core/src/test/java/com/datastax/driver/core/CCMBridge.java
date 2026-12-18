@@ -639,11 +639,42 @@ public class CCMBridge implements CCMAccess {
       setKeepLogs(true);
       String errors = checkForErrors();
       if (errors != null) logger.error("CCM check errors:\n{}", errors);
+      killOrphanNodes();
       throw e;
     }
     if (logger.isDebugEnabled())
       logger.debug("Started: {} - Free memory: {} MB", this, TestUtils.getFreeMemoryMB());
     started = true;
+  }
+
+  /**
+   * Kills any orphan node processes left running after a failed {@link #start()}, matching each
+   * node by its configuration directory rather than relying on {@code ccm stop} (which skips nodes
+   * whose PID was never recorded).
+   */
+  void killOrphanNodes() {
+    if (isWindows()) {
+      return;
+    }
+    int n = 1;
+    for (int dc = 1; dc <= nodes.length; dc++) {
+      int nodesInDc = nodes[dc - 1];
+      for (int i = 0; i < nodesInDc; i++) {
+        String confDir = getNodeConfDir(n).getAbsolutePath();
+        try {
+          Process p = new ProcessBuilder("pkill", "-9", "-f", confDir).start();
+          if (!p.waitFor(10, TimeUnit.SECONDS)) {
+            p.destroyForcibly();
+          }
+        } catch (IOException e) {
+          logger.warn("Failed to kill orphan process for {}: {}", confDir, e.getMessage());
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+        n++;
+      }
+    }
   }
 
   @Override
@@ -1099,7 +1130,7 @@ public class CCMBridge implements CCMAccess {
     private final Map<String, Object> dseConfiguration = Maps.newLinkedHashMap();
     private final Map<Integer, Workload[]> workloads = new HashMap<Integer, Workload[]>();
 
-    private Builder() {
+    Builder() {
       cassandraConfiguration.put("start_rpc", false);
       cassandraConfiguration.put("storage_port", RANDOM_PORT);
       cassandraConfiguration.put("rpc_port", RANDOM_PORT);
