@@ -244,4 +244,4 @@ sequential history that is correct. From our clients' point of view, there were 
 But overall the column changed from 1 to 2. There is no ordering of the two operations that can
 explain that change. We broke linearizability by doing a transparent retry at step 6.
 
-[linearizability]: https://en.wikipedia.org/wiki/Linearizability#Definition_of_linearizability
+[linearizability]: https://en.wikipedia.org/wiki/Linearizability#Definition

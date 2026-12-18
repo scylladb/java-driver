@@ -172,7 +172,7 @@ own.
 
 For more details, refer to the [manual](../../manual/core/configuration).
 
-[Typesafe Config]: https://github.com/typesafehub/config
+[Typesafe Config]: https://github.com/lightbend/config
 
 ### Session
 
