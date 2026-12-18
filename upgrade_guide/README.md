@@ -57,6 +57,16 @@ scans.
 [serial-consistency]:
   https://docs.scylladb.com/manual/stable/cql/consistency.html
 
+#### Slow replica avoidance keeps local-rack replicas first
+
+When `basic.load-balancing-policy.local-rack` is set and `slow-replica-avoidance` is on (the
+default), a local-rack replica is now placed behind replicas from other racks only when it looks
+unresponsive or came back up less than a minute ago. Before, the in-flight comparison at the end
+also did so whenever the local-rack replica had more of the session's requests in flight than the
+replica from another rack it was compared with, which is common because it receives more of them.
+Without `local-rack`, nothing changes. See
+[#1513](https://github.com/scylladb/java-driver/issues/1513).
+
 ### 4.19.3
 
 #### Ordering of points in DefaultPolygon

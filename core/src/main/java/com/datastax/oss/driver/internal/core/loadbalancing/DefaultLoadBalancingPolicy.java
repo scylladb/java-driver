@@ -218,8 +218,7 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
     for (int i = 0; i < currentNodes.length && replicaCount < allReplicasCount; i++) {
       Node node = (Node) currentNodes[i];
       if (allReplicas.contains(node)) {
-        if (Objects.equals(node.getRack(), getLocalRack())
-            && Objects.equals(node.getDatacenter(), getLocalDatacenter())) {
+        if (isInLocalRack(node)) {
           ArrayUtils.bubbleUp(currentNodes, i, localRackReplicaCount);
           localRackReplicaCount++;
         } else {
@@ -304,11 +303,24 @@ public class DefaultLoadBalancingPolicy extends BasicLoadBalancingPolicy impleme
     }
 
     // Reorder the first two replicas in the shuffled list based on the number of
-    // in-flight requests
-    if (getInFlight((Node) currentNodes[0], session)
-        > getInFlight((Node) currentNodes[1], session)) {
+    // in-flight requests, but don't put a remote-rack replica ahead of a healthy local-rack one:
+    // this session sends more of its requests to local-rack replicas, so they tend to have more in
+    // flight without being slower.
+    Node first = (Node) currentNodes[0];
+    Node second = (Node) currentNodes[1];
+    boolean keepLocalRackReplicaFirst =
+        getLocalRack() != null
+            && isInLocalRack(first)
+            && !isInLocalRack(second)
+            && !isUnhealthy(first, session, now);
+    if (!keepLocalRackReplicaFirst && getInFlight(first, session) > getInFlight(second, session)) {
       ArrayUtils.swap(currentNodes, 0, 1);
     }
+  }
+
+  private boolean isInLocalRack(Node node) {
+    return Objects.equals(node.getRack(), getLocalRack())
+        && Objects.equals(node.getDatacenter(), getLocalDatacenter());
   }
 
   @Override

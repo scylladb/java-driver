@@ -626,6 +626,118 @@ public class DefaultLoadBalancingPolicyQueryPlanTest extends BasicLoadBalancingP
   }
 
   @Test
+  public void
+      should_keep_local_rack_replica_first_when_it_has_more_in_flight_than_remote_replica() {
+    // Given
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3, node5));
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    given(node1.getRack()).willReturn("rack1");
+    given(node3.getRack()).willReturn("rack2");
+    given(node5.getRack()).willReturn("rack3");
+    given(pool1.getInFlight()).willReturn(200);
+    given(pool3.getInFlight()).willReturn(100);
+    given(pool5.getInFlight()).willReturn(0);
+
+    // When
+    Queue<Node> plan1 = defaultPolicy.newQueryPlan(request, session);
+    Queue<Node> plan2 = defaultPolicy.newQueryPlan(request, session);
+
+    // Then
+    // node1 is the only local-rack replica and it is healthy: having more in-flight requests than
+    // a remote-rack replica does not move it back
+    assertThat(plan1).containsExactly(node1, node3, node5, node2, node4);
+    assertThat(plan2).containsExactly(node1, node3, node5, node4, node2);
+  }
+
+  @Test
+  public void should_move_unhealthy_local_rack_replica_behind_remote_replicas() {
+    // Given
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3, node5));
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    given(node1.getRack()).willReturn("rack1");
+    given(node3.getRack()).willReturn("rack2");
+    given(node5.getRack()).willReturn("rack3");
+    given(pool1.getInFlight()).willReturn(100); // unhealthy
+    given(pool3.getInFlight()).willReturn(20);
+    given(pool5.getInFlight()).willReturn(10);
+    defaultPolicy.responseTimes.put(
+        node1,
+        defaultPolicy
+        .new NodeResponseRateSample(new AtomicLongArray(new long[] {T0, T0}))); // unhealthy
+
+    // When
+    Queue<Node> plan1 = defaultPolicy.newQueryPlan(request, session);
+    Queue<Node> plan2 = defaultPolicy.newQueryPlan(request, session);
+
+    // Then
+    // node1 is unhealthy -> bubbles down
+    // node3 and node5 are both remote-rack replicas and node3 has more in-flight -> swap
+    assertThat(plan1).containsExactly(node5, node3, node1, node2, node4);
+    assertThat(plan2).containsExactly(node5, node3, node1, node4, node2);
+  }
+
+  @Test
+  public void should_swap_unhealthy_local_rack_replica_when_another_replica_is_newly_up() {
+    // Given
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3, node5));
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    given(node1.getRack()).willReturn("rack1");
+    given(node3.getRack()).willReturn("rack2");
+    given(node5.getRack()).willReturn("rack3");
+    given(pool1.getInFlight()).willReturn(100); // unhealthy
+    given(pool3.getInFlight()).willReturn(20);
+    defaultPolicy.responseTimes.put(
+        node1,
+        defaultPolicy
+        .new NodeResponseRateSample(new AtomicLongArray(new long[] {T0, T0}))); // unhealthy
+    defaultPolicy.upTimes.put(node5, T1); // newest up replica
+
+    // When
+    Queue<Node> plan1 = defaultPolicy.newQueryPlan(request, session);
+    Queue<Node> plan2 = defaultPolicy.newQueryPlan(request, session);
+
+    // Then
+    // node5 is newly up, so unhealthy replicas are not bubbled down; node5 is not in the first two
+    // positions -> stays
+    // node1 is unhealthy and has more in-flight than node3 -> swap, even though node3 is in another
+    // rack
+    assertThat(plan1).containsExactly(node3, node1, node5, node2, node4);
+    assertThat(plan2).containsExactly(node3, node1, node5, node4, node2);
+  }
+
+  @Test
+  public void should_move_newly_up_local_rack_replica_behind_remote_replicas() {
+    // Given
+    given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
+    given(request.getRoutingKey()).willReturn(ROUTING_KEY);
+    given(tokenMap.getReplicasList(KEYSPACE, null, ROUTING_KEY))
+        .willReturn(ImmutableList.of(node1, node3, node5));
+    given(defaultPolicy.getLocalRack()).willReturn("rack1");
+    given(node1.getRack()).willReturn("rack1");
+    given(node3.getRack()).willReturn("rack2");
+    given(node5.getRack()).willReturn("rack3");
+    defaultPolicy.upTimes.put(node1, T1); // newest up replica
+
+    // When
+    Queue<Node> plan1 = defaultPolicy.newQueryPlan(request, session);
+    Queue<Node> plan2 = defaultPolicy.newQueryPlan(request, session);
+
+    // Then
+    // newest up replica is node1 in first position and diceRoll = 4 -> bubbles down
+    assertThat(plan1).containsExactly(node3, node5, node1, node2, node4);
+    assertThat(plan2).containsExactly(node3, node5, node1, node4, node2);
+  }
+
+  @Test
   public void should_ignore_local_rack_prioritization_for_lwt_requests() {
     // Given - LWT request with local rack configured
     given(request.getRoutingKeyspace()).willReturn(KEYSPACE);
