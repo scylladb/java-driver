@@ -1966,6 +1966,63 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   @Test
+  public void should_keep_cached_route_for_invalid_address_and_apply_valid_rows() throws Exception {
+    UUID cachedHostId = UUID.randomUUID();
+    UUID newHostId = UUID.randomUUID();
+    UUID goodHostId = UUID.randomUUID();
+    handler.setRoutes(
+        ImmutableMap.of(cachedHostId, new ClientRouteRecord(cachedHostId, "127.0.0.1", 9042)));
+    handler.setNextQueryResult(
+        AdminResultTestHelper.mockResult(
+            mockRouteRow(cachedHostId, "127.0.0.2:9042", 9042),
+            mockRouteRow(newHostId, " ", 9042),
+            mockRouteRow(goodHostId, "127.0.0.3", 9043)));
+    when(controlConnection.channel()).thenReturn(Mockito.mock(DriverChannel.class));
+
+    handler.refresh().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    assertThat(handler.getRoutes()).containsOnlyKeys(cachedHostId, goodHostId);
+    assertThat(handler.getRoutes().get(cachedHostId).getHostname()).isEqualTo("127.0.0.1");
+    assertThat(handler.getRoutes().get(goodHostId).getHostname()).isEqualTo("127.0.0.3");
+  }
+
+  @Test
+  public void should_keep_cached_route_when_targeted_refresh_returns_invalid_address()
+      throws Exception {
+    UUID hostId = UUID.randomUUID();
+    initHandler();
+    int queriesAfterInit = handler.capturedQueries.size();
+    handler.setRoutes(ImmutableMap.of(hostId, new ClientRouteRecord(hostId, "127.0.0.1", 9042)));
+    AdminRow invalidRow = mockRouteRow(hostId, "proxy.example.com:9042", 9042);
+    handler.setNextQueryResult(AdminResultTestHelper.mockResult(invalidRow));
+
+    eventBus.fire(
+        new ClientRoutesUpdateEvent(
+            "UPDATED",
+            Collections.singletonList(connectionId),
+            Collections.singletonList(hostId.toString())));
+
+    assertThat(handler.capturedQueries).hasSize(queriesAfterInit + 1);
+    assertThat(handler.lastCapturedQuery()).contains("host_id IN", hostId.toString());
+    verify(invalidRow).getString("address");
+    assertThat(handler.getRoutes()).containsOnlyKeys(hostId);
+    assertThat(handler.getRoutes().get(hostId).getHostname()).isEqualTo("127.0.0.1");
+  }
+
+  @Test
+  public void should_cache_scoped_ipv6_address_from_client_routes() throws Exception {
+    UUID hostId = UUID.randomUUID();
+    handler.setNextQueryResult(
+        AdminResultTestHelper.mockResult(mockRouteRow(hostId, "fe80::1%eth0", 9042)));
+    when(controlConnection.channel()).thenReturn(Mockito.mock(DriverChannel.class));
+
+    handler.refresh().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+    assertThat(handler.getRoutes()).containsOnlyKeys(hostId);
+    assertThat(handler.getRoutes().get(hostId).getHostname()).isEqualTo("fe80::1%eth0");
+  }
+
+  @Test
   public void should_keep_cached_route_for_unusable_row_on_full_refresh() throws Exception {
     // A full refresh replaces the cache outright because a host missing from the result was
     // deleted server-side. A host whose row came back unusable is not missing, and one good row
