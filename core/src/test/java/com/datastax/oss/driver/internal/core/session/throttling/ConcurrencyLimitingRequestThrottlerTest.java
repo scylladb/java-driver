@@ -30,8 +30,14 @@ import com.datastax.oss.driver.api.core.context.DriverContext;
 import com.datastax.oss.driver.api.core.session.throttling.Throttled;
 import com.datastax.oss.driver.shaded.guava.common.collect.Lists;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import java.lang.reflect.Field;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.Before;
@@ -619,6 +625,246 @@ public class ConcurrencyLimitingRequestThrottlerTest {
 
     for (int i = 0; i < threads.length; i++) {
       threads[i].join(1_000);
+    }
+  }
+
+  @Test
+  public void should_not_strand_requests_when_completion_races_enqueue() throws Exception {
+    // A completion can drain the queue (or release its permit) between the capacity check in
+    // register() and the offer. Without a hand-off from the registering side the queued request
+    // is stranded with no request in flight to wake it.
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+        .thenReturn(1_000);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+
+    int threads = 4;
+    int perThread = 50;
+    CountDownLatch started = new CountDownLatch(threads * perThread);
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int t = 0; t < threads; t++) {
+        pool.execute(
+            () -> {
+              for (int i = 0; i < perThread; i++) {
+                throttler.register(
+                    new Throttled() {
+                      @Override
+                      public void onThrottleReady(boolean wasDelayed) {
+                        started.countDown();
+                        throttler.signalSuccess(this);
+                      }
+
+                      @Override
+                      public void onThrottleFailure(@NonNull RequestThrottlingException error) {
+                        // not expected
+                      }
+                    });
+              }
+            });
+      }
+      assertThat(started.await(10, TimeUnit.SECONDS))
+          .as(
+              "every registered request should eventually start, but %d were stranded in the queue",
+              started.getCount())
+          .isTrue();
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  public void should_reclaim_permit_when_completion_polls_before_concurrent_enqueue()
+      throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+        .thenReturn(10);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+    BlockingPollDeque queue = new BlockingPollDeque();
+    Field queueField = ConcurrencyLimitingRequestThrottler.class.getDeclaredField("queue");
+    queueField.setAccessible(true);
+    queueField.set(throttler, queue);
+
+    MockThrottled active = new MockThrottled();
+    throttler.register(active);
+    MockThrottled queued = new MockThrottled();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      java.util.concurrent.Future<?> completion =
+          pool.submit(() -> throttler.signalSuccess(active));
+      assertThat(queue.awaitPollStarted()).isTrue();
+
+      // The completion has polled an empty queue but has not released its permit yet. The new
+      // registration sees no capacity and queues; after releasing, the completion must re-check
+      // the queue and reclaim the permit instead of leaving the request stranded.
+      throttler.register(queued);
+      assertThat(throttler.getQueue()).containsExactly(queued);
+      assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+
+      queue.releasePoll();
+      completion.get(10, TimeUnit.SECONDS);
+    } finally {
+      queue.releasePoll();
+      pool.shutdownNow();
+    }
+
+    assertThatStage(queued.started).isSuccess();
+    assertThatStage(queued.ended).isSuccess(wasDelayed -> assertThat(wasDelayed).isTrue());
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getQueueSize()).isZero();
+  }
+
+  @Test
+  public void should_drain_queue_when_rejection_callback_throws() throws Exception {
+    // Given
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE)).thenReturn(1);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+    MockThrottled active = new MockThrottled();
+    throttler.register(active);
+    MockThrottled queued = new MockThrottled();
+    throttler.register(queued);
+    assertThat(throttler.getQueue()).containsExactly(queued);
+
+    // Simulate the rollback race: a concurrent registration released the only permit after the
+    // queued request had entered the queue, so the queue is full but no request is active.
+    Field concurrentRequests =
+        ConcurrencyLimitingRequestThrottler.class.getDeclaredField("concurrentRequests");
+    concurrentRequests.setAccessible(true);
+    ((AtomicInteger) concurrentRequests.get(throttler)).set(0);
+
+    RuntimeException failure = new RuntimeException("onThrottleFailure failed");
+
+    // When
+    assertThatThrownBy(
+            () ->
+                throttler.register(
+                    new Throttled() {
+                      @Override
+                      public void onThrottleReady(boolean wasDelayed) {}
+
+                      @Override
+                      public void onThrottleFailure(@NonNull RequestThrottlingException error) {
+                        throw failure;
+                      }
+                    }))
+        .isSameAs(failure);
+
+    // Then
+    assertThatStage(queued.started).isSuccess();
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+  }
+
+  @Test
+  public void should_remove_enqueued_request_when_drain_throws() throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE)).thenReturn(2);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+    MockThrottled active = new MockThrottled();
+    throttler.register(active);
+
+    Error fatal = new AssertionError("mock fatal error");
+    MockThrottled queued =
+        new MockThrottled() {
+          @Override
+          public void onThrottleReady(boolean wasDelayed) {
+            throw fatal;
+          }
+        };
+    throttler.register(queued);
+    assertThat(throttler.getQueue()).containsExactly(queued);
+
+    // Simulate a completion releasing the only permit while the request stays queued, so the
+    // next registration drains the queue and runs the queued request's failing callback.
+    Field concurrentRequests =
+        ConcurrencyLimitingRequestThrottler.class.getDeclaredField("concurrentRequests");
+    concurrentRequests.setAccessible(true);
+    ((AtomicInteger) concurrentRequests.get(throttler)).set(0);
+
+    MockThrottled incoming = new MockThrottled();
+    assertThatThrownBy(() -> throttler.register(incoming)).isSameAs(fatal);
+
+    // The newly enqueued request is removed instead of staying behind with a claimed permit.
+    assertThat(throttler.getQueue()).isEmpty();
+    // The queued request was admitted (its permit was claimed by drainQueue) before its callback
+    // threw, so that one permit stays with it; the incoming request was never admitted.
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+    assertThat(throttler.getQueueSize()).isZero();
+  }
+
+  @Test
+  public void should_rethrow_drain_error_when_request_already_dequeued() throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE)).thenReturn(2);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+
+    Error fatal = new AssertionError("mock fatal error");
+    MockThrottled incoming =
+        new MockThrottled() {
+          @Override
+          public void onThrottleReady(boolean wasDelayed) {
+            throw fatal;
+          }
+        };
+
+    // Make register() take the enqueue path with capacity available: a concurrent registration
+    // may have incremented queueSize before its offer, leaving it non-zero on an empty queue.
+    Field concurrentField =
+        ConcurrencyLimitingRequestThrottler.class.getDeclaredField("concurrentRequests");
+    concurrentField.setAccessible(true);
+    ((AtomicInteger) concurrentField.get(throttler)).set(0);
+    Field sizeField = ConcurrencyLimitingRequestThrottler.class.getDeclaredField("queueSize");
+    sizeField.setAccessible(true);
+    ((AtomicInteger) sizeField.get(throttler)).set(1);
+
+    assertThatThrownBy(() -> throttler.register(incoming)).isSameAs(fatal);
+
+    // drainQueue polled the request before its callback threw, so remove() returned false and
+    // the permit it claimed stays with that request.
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+    assertThat(throttler.getQueueSize()).isEqualTo(1);
+  }
+
+  private static final class BlockingPollDeque extends ConcurrentLinkedDeque<Throttled> {
+    private final CountDownLatch pollStarted = new CountDownLatch(1);
+    private final CountDownLatch allowPoll = new CountDownLatch(1);
+    private final AtomicBoolean blockFirstPoll = new AtomicBoolean(true);
+
+    @Override
+    public Throttled poll() {
+      Throttled result = super.poll();
+      if (blockFirstPoll.compareAndSet(true, false)) {
+        pollStarted.countDown();
+        try {
+          assertThat(allowPoll.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError(e);
+        }
+      }
+      return result;
+    }
+
+    boolean awaitPollStarted() throws InterruptedException {
+      return pollStarted.await(10, TimeUnit.SECONDS);
+    }
+
+    void releasePoll() {
+      allowPoll.countDown();
     }
   }
 }

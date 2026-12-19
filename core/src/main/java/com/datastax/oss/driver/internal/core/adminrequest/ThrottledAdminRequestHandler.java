@@ -106,7 +106,9 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   private final RequestThrottler throttler;
   private final SessionMetricUpdater metricUpdater;
   private volatile boolean admitted;
+  private final AtomicBoolean throttlerReleased = new AtomicBoolean();
   private final AtomicBoolean holdsExternalReservation;
+  private final boolean callerReservation;
 
   protected ThrottledAdminRequestHandler(
       DriverChannel channel,
@@ -131,6 +133,7 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
     this.startTimeNanos = System.nanoTime();
     this.throttler = throttler;
     this.metricUpdater = metricUpdater;
+    this.callerReservation = !shouldPreAcquireId;
     this.holdsExternalReservation = new AtomicBoolean(!shouldPreAcquireId);
   }
 
@@ -150,6 +153,11 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
       } else {
         // Registration failed before admission, so there is no throttler permit to release.
         super.setFinalError(t);
+        // Another thread may have dequeued and admitted this request while register() was
+        // throwing; the admission then transferred a permit to this request after all.
+        if (admitted) {
+          releaseThrottlerAfterCompletion();
+        }
       }
       throw t;
     }
@@ -159,6 +167,13 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   @Override
   public void onThrottleReady(boolean wasDelayed) {
     admitted = true;
+    if (result.isDone()) {
+      // The request already completed (e.g. register() failed on another thread while this
+      // admission was being handed over). Admission still transferred a permit, so return it
+      // instead of sending a request whose result is already set.
+      releaseThrottlerAfterCompletion();
+      return;
+    }
     try {
       if (wasDelayed) {
         metricUpdater.updateTimer(
@@ -167,7 +182,14 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
             System.nanoTime() - startTimeNanos,
             TimeUnit.NANOSECONDS);
       }
-      holdsExternalReservation.set(false);
+      if (callerReservation && !holdsExternalReservation.compareAndSet(true, false)) {
+        // The caller-owned reservation was already returned (e.g. the registration-failure path
+        // on another thread cancelled it). Writing now would reuse a cancelled stream id and
+        // corrupt the channel's available-id accounting; the request was still admitted, so
+        // release its permit once the result completes.
+        releaseThrottlerAfterCompletion();
+        return;
+      }
       super.start();
     } catch (Throwable t) {
       cancelExternalReservation();
@@ -189,6 +211,14 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
     setFinalError(error);
   }
 
+  /**
+   * Releases the permit of a request whose admission arrives after the result already completed
+   * (e.g. registration failed on another thread while the admission was being handed over).
+   */
+  private void releaseThrottlerAfterCompletion() {
+    result.whenComplete((ignored, error) -> releaseThrottler(error));
+  }
+
   private void cancelExternalReservation() {
     if (holdsExternalReservation.compareAndSet(true, false)) {
       cancelCallerOwnedPreAcquireId();
@@ -199,7 +229,7 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   protected boolean setFinalResult(ResultT result) {
     boolean wasSet = super.setFinalResult(result);
     if (wasSet) {
-      throttler.signalSuccess(this);
+      releaseThrottler(null);
     }
     return wasSet;
   }
@@ -208,22 +238,44 @@ public class ThrottledAdminRequestHandler<ResultT> extends AdminRequestHandler<R
   protected boolean setFinalError(Throwable error) {
     boolean wasSet = super.setFinalError(error);
     if (wasSet) {
-      if (error instanceof DriverTimeoutException) {
-        throttler.signalTimeout(this);
-      } else if (admitted) {
-        try {
-          throttler.signalError(this, error);
-        } catch (Throwable cleanupFailure) {
-          if (error instanceof java.lang.Error) {
-            if (cleanupFailure != error) {
-              error.addSuppressed(cleanupFailure);
-            }
-            throw (java.lang.Error) error;
-          }
-          throw cleanupFailure;
-        }
-      }
+      releaseThrottler(error);
     }
     return wasSet;
+  }
+
+  /**
+   * Returns this request's permit at most once, whichever completion path wins. Every release
+   * (normal completion, timeout, error, and the admission-after-completion hand-off) goes through
+   * here, so a normal completion racing with the registration-failure path cannot release twice.
+   */
+  private void releaseThrottler(Throwable error) {
+    if (error instanceof DriverTimeoutException) {
+      if (throttlerReleased.compareAndSet(false, true)) {
+        throttler.signalTimeout(this);
+      }
+      return;
+    }
+    if (!admitted) {
+      // No permit has been handed over yet; the admission path releases after completion.
+      return;
+    }
+    if (!throttlerReleased.compareAndSet(false, true)) {
+      return;
+    }
+    if (error == null) {
+      throttler.signalSuccess(this);
+      return;
+    }
+    try {
+      throttler.signalError(this, error);
+    } catch (Throwable cleanupFailure) {
+      if (error instanceof java.lang.Error) {
+        if (cleanupFailure != error) {
+          error.addSuppressed(cleanupFailure);
+        }
+        throw (java.lang.Error) error;
+      }
+      throw cleanupFailure;
+    }
   }
 }
