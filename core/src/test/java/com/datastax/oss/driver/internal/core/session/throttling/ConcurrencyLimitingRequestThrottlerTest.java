@@ -32,10 +32,12 @@ import com.datastax.oss.driver.shaded.guava.common.collect.Lists;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.junit.Before;
@@ -674,6 +676,51 @@ public class ConcurrencyLimitingRequestThrottlerTest {
   }
 
   @Test
+  public void should_reclaim_permit_when_completion_polls_before_concurrent_enqueue()
+      throws Exception {
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
+        .thenReturn(1);
+    when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE))
+        .thenReturn(10);
+    ConcurrencyLimitingRequestThrottler throttler =
+        new ConcurrencyLimitingRequestThrottler(context);
+    BlockingPollDeque queue = new BlockingPollDeque();
+    Field queueField = ConcurrencyLimitingRequestThrottler.class.getDeclaredField("queue");
+    queueField.setAccessible(true);
+    queueField.set(throttler, queue);
+
+    MockThrottled active = new MockThrottled();
+    throttler.register(active);
+    MockThrottled queued = new MockThrottled();
+
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try {
+      java.util.concurrent.Future<?> completion =
+          pool.submit(() -> throttler.signalSuccess(active));
+      assertThat(queue.awaitPollStarted()).isTrue();
+
+      // The completion has polled an empty queue but has not released its permit yet. The new
+      // registration sees no capacity and queues; after releasing, the completion must re-check
+      // the queue and reclaim the permit instead of leaving the request stranded.
+      throttler.register(queued);
+      assertThat(throttler.getQueue()).containsExactly(queued);
+      assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+
+      queue.releasePoll();
+      completion.get(10, TimeUnit.SECONDS);
+    } finally {
+      queue.releasePoll();
+      pool.shutdownNow();
+    }
+
+    assertThatStage(queued.started).isSuccess();
+    assertThatStage(queued.ended).isSuccess(wasDelayed -> assertThat(wasDelayed).isTrue());
+    assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+    assertThat(throttler.getQueue()).isEmpty();
+    assertThat(throttler.getQueueSize()).isZero();
+  }
+
+  @Test
   public void should_drain_queue_when_rejection_callback_throws() throws Exception {
     // Given
     when(defaultProfile.getInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS))
@@ -753,6 +800,7 @@ public class ConcurrencyLimitingRequestThrottlerTest {
     // The queued request was admitted (its permit was claimed by drainQueue) before its callback
     // threw, so that one permit stays with it; the incoming request was never admitted.
     assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+    assertThat(throttler.getQueueSize()).isZero();
   }
 
   @Test
@@ -788,5 +836,35 @@ public class ConcurrencyLimitingRequestThrottlerTest {
     // the permit it claimed stays with that request.
     assertThat(throttler.getQueue()).isEmpty();
     assertThat(throttler.getConcurrentRequests()).isEqualTo(1);
+    assertThat(throttler.getQueueSize()).isEqualTo(1);
+  }
+
+  private static final class BlockingPollDeque extends ConcurrentLinkedDeque<Throttled> {
+    private final CountDownLatch pollStarted = new CountDownLatch(1);
+    private final CountDownLatch allowPoll = new CountDownLatch(1);
+    private final AtomicBoolean blockFirstPoll = new AtomicBoolean(true);
+
+    @Override
+    public Throttled poll() {
+      Throttled result = super.poll();
+      if (blockFirstPoll.compareAndSet(true, false)) {
+        pollStarted.countDown();
+        try {
+          assertThat(allowPoll.await(10, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new AssertionError(e);
+        }
+      }
+      return result;
+    }
+
+    boolean awaitPollStarted() throws InterruptedException {
+      return pollStarted.await(10, TimeUnit.SECONDS);
+    }
+
+    void releasePoll() {
+      allowPoll.countDown();
+    }
   }
 }

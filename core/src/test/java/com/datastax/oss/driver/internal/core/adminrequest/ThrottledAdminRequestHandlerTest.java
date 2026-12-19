@@ -298,6 +298,24 @@ public class ThrottledAdminRequestHandlerTest {
   }
 
   @Test
+  public void should_release_permit_when_self_acquiring_admission_arrives_after_result_completed() {
+    RuntimeException failure = new RuntimeException("mock failure");
+    ThrottledAdminRequestHandler<AdminResult> handler =
+        newSelfAcquiringHandler(Duration.ofSeconds(1));
+    doThrow(failure).when(throttler).register(handler);
+
+    assertThatThrownBy(handler::start).isSameAs(failure);
+    assertThat(availableIds.get()).isEqualTo(1);
+
+    handler.onThrottleReady(true);
+
+    verify(channel, never()).write(any(), anyBoolean(), anyMap(), any());
+    verify(throttler).signalError(handler, failure);
+    assertThat(availableIds.get()).isEqualTo(1);
+    assertThatStage(handler.result).isFailed(error -> assertThat(error).isSameAs(failure));
+  }
+
+  @Test
   public void should_not_write_when_external_reservation_is_cancelled_during_admission()
       throws Exception {
     ThrottledAdminRequestHandler<AdminResult> handler = newHandler(Duration.ofSeconds(1));
@@ -351,6 +369,19 @@ public class ThrottledAdminRequestHandlerTest {
     return ThrottledAdminRequestHandler.query(
         channel,
         false,
+        new Query("mock query"),
+        Frame.NO_PAYLOAD,
+        timeout,
+        throttler,
+        metricUpdater,
+        "test",
+        "mock query");
+  }
+
+  private ThrottledAdminRequestHandler<AdminResult> newSelfAcquiringHandler(Duration timeout) {
+    return ThrottledAdminRequestHandler.query(
+        channel,
+        true,
         new Query("mock query"),
         Frame.NO_PAYLOAD,
         timeout,

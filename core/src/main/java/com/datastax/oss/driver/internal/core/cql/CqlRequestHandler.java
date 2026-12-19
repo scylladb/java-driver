@@ -270,10 +270,9 @@ public class CqlRequestHandler implements Throttled {
       }
 
       sendRequest(initialStatement, null, queryPlan, 0, 0, true);
-      // A timeout or cancellation already releases through setFinalError(), because admitted is set
-      // above. What is left is the constructor's setFinalErrorWithoutThrottlerRelease() in the
-      // foreign-Error race: an admitted request still owns a permit then, so finish the release
-      // here; the helper is idempotent through throttlerReleased.
+      // The result can complete while sendRequest() is in progress (for example due to a timeout
+      // or cancellation). Release any permit that is still held here; the helper is idempotent
+      // through throttlerReleased.
       if (result.isDone()) {
         releaseThrottlerForCompletedResult();
       }
