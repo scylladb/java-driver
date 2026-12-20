@@ -400,7 +400,9 @@ class HostConnectionPool implements Connection.Owner {
               }
             }
 
-            if (isClosed()) {
+            // closeAsync() sets CLOSING before it scans the connections and publishes closeFuture
+            // after, so a connection added above is either seen by that scan or caught here.
+            if (isClosed() || phase.get() == Phase.CLOSING) {
               initFuture.setException(
                   new ConnectionException(
                       host.getEndPoint(), "Pool was closed during initialization"));
