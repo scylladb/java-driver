@@ -84,8 +84,10 @@ import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -377,6 +379,76 @@ public class HostConnectionPoolTest extends ScassandraTestBase.PerClassCluster {
       assertThat(pool.opened()).isEqualTo(0);
       assertThat(pool.trashed()).isEqualTo(0);
     } finally {
+      cluster.close();
+    }
+  }
+
+  /**
+   * Validates that a connection added by pool initialization after {@link
+   * HostConnectionPool#closeAsync()} has scanned the pool's connections, but before the close
+   * future is published, is still closed, and that initialization fails.
+   */
+  @Test(groups = "short")
+  public void should_close_connection_added_by_init_while_pool_is_closing() throws Exception {
+    Cluster cluster = createClusterBuilder().build();
+    Connection connection = null;
+    try {
+      Session session = cluster.connect();
+      Host host = TestUtils.findHost(cluster, 1);
+      SessionManager sessionManager = (SessionManager) session;
+
+      final HostConnectionPool pool =
+          new HostConnectionPool(host, HostDistance.LOCAL, sessionManager);
+      connection = sessionManager.connectionFactory().open(pool);
+
+      // Hold the pool's init callback so it can run at a chosen point of closeAsync().
+      final List<Runnable> initCallbacks = new CopyOnWriteArrayList<Runnable>();
+      PoolingOptions poolingOptions = cluster.getConfiguration().getPoolingOptions();
+      Executor initExecutor = poolingOptions.getInitializationExecutor();
+      poolingOptions.setInitializationExecutor(
+          new Executor() {
+            @Override
+            public void execute(Runnable command) {
+              initCallbacks.add(command);
+            }
+          });
+      ListenableFuture<Void> initFuture = pool.initAsyncWithConnection(connection);
+      poolingOptions.setInitializationExecutor(initExecutor);
+      assertThat(initCallbacks).hasSize(1);
+
+      // Run the init callback right after closeAsync() takes its snapshot of the connections, so
+      // the connection is added after the scan and before the close future is published.
+      final AtomicBoolean closing = new AtomicBoolean();
+      final AtomicBoolean initRan = new AtomicBoolean();
+      pool.connections[0] =
+          new CopyOnWriteArrayList<Connection>() {
+            @Override
+            public Iterator<Connection> iterator() {
+              Iterator<Connection> snapshot = super.iterator();
+              if (closing.get() && initRan.compareAndSet(false, true)) {
+                for (Runnable callback : initCallbacks) {
+                  callback.run();
+                }
+              }
+              return snapshot;
+            }
+          };
+
+      closing.set(true);
+      pool.closeAsync().get(5, TimeUnit.SECONDS);
+
+      assertThat(initRan.get()).isTrue();
+      assertThat(connection.isClosed()).isTrue();
+      try {
+        initFuture.get(5, TimeUnit.SECONDS);
+        fail("Expected pool initialization to fail");
+      } catch (ExecutionException e) {
+        assertThat(e.getCause()).isInstanceOf(ConnectionException.class);
+      }
+    } finally {
+      if (connection != null) {
+        connection.closeAsync().force();
+      }
       cluster.close();
     }
   }
