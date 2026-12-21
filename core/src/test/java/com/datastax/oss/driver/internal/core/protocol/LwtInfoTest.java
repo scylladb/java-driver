@@ -19,7 +19,11 @@ package com.datastax.oss.driver.internal.core.protocol;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
+import static org.mockito.Mockito.verify;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import com.datastax.oss.driver.internal.core.util.LoggerTest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -52,6 +56,11 @@ public class LwtInfoTest {
   @Test
   public void should_keep_mask_at_the_signed_boundary_unchanged() {
     assertThat(maskOf(MASK_PREFIX + Integer.MAX_VALUE)).isEqualTo(Integer.MAX_VALUE);
+  }
+
+  @Test
+  public void should_return_null_when_supported_options_are_null() {
+    assertThat(LwtInfo.loadFromSupportedOptions(null)).isNull();
   }
 
   @Test
@@ -93,6 +102,23 @@ public class LwtInfoTest {
   public void should_return_null_when_mask_is_not_a_number() {
     assertThat(LwtInfo.loadFromSupportedOptions(supported(MASK_PREFIX + "not-a-number"))).isNull();
     assertThat(LwtInfo.loadFromSupportedOptions(supported(MASK_PREFIX))).isNull();
+  }
+
+  @Test
+  public void should_log_warning_when_mask_is_not_a_number() {
+    LoggerTest.LoggerSetup logger = LoggerTest.setupTestLogger(LwtInfo.class, Level.WARN);
+    try {
+      LwtInfo.loadFromSupportedOptions(supported(MASK_PREFIX + "not-a-number"));
+
+      verify(logger.appender).doAppend(logger.loggingEventCaptor.capture());
+      ILoggingEvent event = logger.loggingEventCaptor.getValue();
+      assertThat(event.getLevel()).isEqualTo(Level.WARN);
+      assertThat(event.getFormattedMessage())
+          .contains("LWT_OPTIMIZATION_META_BIT_MASK")
+          .contains("not-a-number");
+    } finally {
+      logger.close();
+    }
   }
 
   @Test
