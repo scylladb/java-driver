@@ -109,6 +109,7 @@ public class ClientRoutesTopologyMonitorTest {
     final List<String> capturedQueries = new ArrayList<>();
     final AtomicInteger activeQueries = new AtomicInteger();
     final AtomicInteger maxActiveQueries = new AtomicInteger();
+    final AtomicInteger removeRouteCalls = new AtomicInteger();
 
     private static final AdminResult EMPTY_RESULT = AdminResultTestHelper.mockResult();
 
@@ -145,6 +146,12 @@ public class ClientRoutesTopologyMonitorTest {
 
     void removeRoutesForTest(Set<UUID> hostIds) {
       removeRoutes(hostIds);
+    }
+
+    @Override
+    void removeRoute(UUID hostId) {
+      removeRouteCalls.incrementAndGet();
+      super.removeRoute(hostId);
     }
 
     void setNextQueryResult(AdminResult result) {
@@ -2236,6 +2243,8 @@ public class ClientRoutesTopologyMonitorTest {
             java.util.Arrays.asList(kept.toString(), stale1.toString(), stale2.toString())));
 
     assertThat(handler.getRoutes()).containsOnlyKeys(kept, untouched);
+    // removeRoute() copies the whole cache on every call, so the bulk path must not go through it
+    assertThat(handler.removeRouteCalls).hasValue(0);
   }
 
   @Test
@@ -3279,6 +3288,7 @@ public class ClientRoutesTopologyMonitorTest {
 
     Map<UUID, ClientRouteRecord> after = handler.getRoutes();
     assertThat(after).containsOnlyKeys(c);
+    assertThat(handler.removeRouteCalls).hasValue(0);
     assertThatThrownBy(() -> after.remove(c)).isInstanceOf(UnsupportedOperationException.class);
   }
 
