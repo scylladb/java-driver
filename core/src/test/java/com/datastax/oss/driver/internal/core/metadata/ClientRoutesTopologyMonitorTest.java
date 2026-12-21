@@ -58,6 +58,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -108,6 +109,7 @@ public class ClientRoutesTopologyMonitorTest {
     final List<String> capturedQueries = new ArrayList<>();
     final AtomicInteger activeQueries = new AtomicInteger();
     final AtomicInteger maxActiveQueries = new AtomicInteger();
+    final AtomicInteger removeRouteCalls = new AtomicInteger();
 
     private static final AdminResult EMPTY_RESULT = AdminResultTestHelper.mockResult();
 
@@ -140,6 +142,16 @@ public class ClientRoutesTopologyMonitorTest {
 
     void removeRouteForTest(UUID hostId) {
       removeRoute(hostId);
+    }
+
+    void removeRoutesForTest(Set<UUID> hostIds) {
+      removeRoutes(hostIds);
+    }
+
+    @Override
+    void removeRoute(UUID hostId) {
+      removeRouteCalls.incrementAndGet();
+      super.removeRoute(hostId);
     }
 
     void setNextQueryResult(AdminResult result) {
@@ -2204,6 +2216,38 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   @Test
+  public void should_remove_several_stale_routes_on_targeted_refresh() throws Exception {
+    UUID kept = UUID.randomUUID();
+    UUID stale1 = UUID.randomUUID();
+    UUID stale2 = UUID.randomUUID();
+    UUID untouched = UUID.randomUUID();
+    // The event names three hosts, but only one comes back: the other two were deleted
+    handler.setNextQueryResult(
+        AdminResultTestHelper.mockResult(mockRouteRow(kept, "127.0.0.1", 9042)));
+    when(controlConnection.channel()).thenReturn(Mockito.mock(DriverChannel.class));
+    when(controlConnection.init(anyBoolean(), anyBoolean(), anyBoolean()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+    handler.init();
+    // Seed the cache after init(), whose full refresh would otherwise replace it
+    handler.setRoutes(
+        ImmutableMap.of(
+            kept, new ClientRouteRecord(kept, "127.0.0.1", 9042),
+            stale1, new ClientRouteRecord(stale1, "127.0.0.2", 9042),
+            stale2, new ClientRouteRecord(stale2, "127.0.0.3", 9042),
+            untouched, new ClientRouteRecord(untouched, "127.0.0.4", 9042)));
+
+    eventBus.fire(
+        new ClientRoutesUpdateEvent(
+            "UPDATED",
+            Collections.singletonList(connectionId),
+            java.util.Arrays.asList(kept.toString(), stale1.toString(), stale2.toString())));
+
+    assertThat(handler.getRoutes()).containsOnlyKeys(kept, untouched);
+    // removeRoute() copies the whole cache on every call, so the bulk path must not go through it
+    assertThat(handler.removeRouteCalls).hasValue(0);
+  }
+
+  @Test
   public void should_resolve_to_fallback_when_no_route_for_host_id() {
     // Simulates a node that is not accessed via PrivateLink (no route in cache for its host_id).
     // resolve() must return the regular endpoint address (the fallback), not throw.
@@ -3227,6 +3271,72 @@ public class ClientRoutesTopologyMonitorTest {
   }
 
   // ---- removeRoute() edge cases -------------------------------------------
+
+  @Test
+  public void should_remove_several_routes_with_one_publish() {
+    UUID a = UUID.randomUUID();
+    UUID b = UUID.randomUUID();
+    UUID c = UUID.randomUUID();
+    handler.setRoutes(
+        ImmutableMap.of(
+            a, new ClientRouteRecord(a, "127.0.0.1", 9042),
+            b, new ClientRouteRecord(b, "127.0.0.2", 9042),
+            c, new ClientRouteRecord(c, "127.0.0.3", 9042)));
+
+    handler.removeRoutesForTest(
+        new LinkedHashSet<>(java.util.Arrays.asList(a, b, UUID.randomUUID())));
+
+    Map<UUID, ClientRouteRecord> after = handler.getRoutes();
+    assertThat(after).containsOnlyKeys(c);
+    assertThat(handler.removeRouteCalls).hasValue(0);
+    assertThatThrownBy(() -> after.remove(c)).isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  public void should_keep_cache_identity_when_no_route_to_remove_is_cached() {
+    UUID present = UUID.randomUUID();
+    handler.setRoutes(ImmutableMap.of(present, new ClientRouteRecord(present, "127.0.0.1", 9042)));
+    Map<UUID, ClientRouteRecord> before = handler.getRoutes();
+
+    handler.removeRoutesForTest(
+        new LinkedHashSet<>(java.util.Arrays.asList(UUID.randomUUID(), UUID.randomUUID())));
+    handler.removeRoutesForTest(Collections.emptySet());
+
+    assertThat(handler.getRoutes()).isSameAs(before);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void should_reapply_bulk_removal_to_the_winner_of_a_cas_collision() throws Exception {
+    Field field = ClientRoutesTopologyMonitor.class.getDeclaredField("resolvedRoutesCache");
+    field.setAccessible(true);
+    AtomicReference<Map<UUID, ClientRouteRecord>> cache =
+        (AtomicReference<Map<UUID, ClientRouteRecord>>) field.get(handler);
+    UUID stale = UUID.randomUUID();
+    UUID concurrent = UUID.randomUUID();
+    ClientRouteRecord staleRecord = new ClientRouteRecord(stale, "127.0.0.1", 9042);
+    ClientRouteRecord concurrentRecord = new ClientRouteRecord(concurrent, "127.0.0.2", 9042);
+    AtomicBoolean collided = new AtomicBoolean();
+    Map<UUID, ClientRouteRecord> snapshot =
+        new HashMap<UUID, ClientRouteRecord>() {
+          @Override
+          public boolean containsKey(Object key) {
+            // Another thread publishes a new map while this removal is building its candidate
+            if (collided.compareAndSet(false, true)) {
+              cache.set(ImmutableMap.of(stale, staleRecord, concurrent, concurrentRecord));
+            }
+            return super.containsKey(key);
+          }
+        };
+    snapshot.put(stale, staleRecord);
+    cache.set(Collections.unmodifiableMap(snapshot));
+
+    handler.removeRoutesForTest(Collections.singleton(stale));
+
+    // The concurrent write survives and the removal is still applied
+    assertThat(collided).isTrue();
+    assertThat(handler.getRoutes()).containsOnlyKeys(concurrent);
+  }
 
   @Test
   public void should_do_nothing_when_removing_an_absent_route() {
