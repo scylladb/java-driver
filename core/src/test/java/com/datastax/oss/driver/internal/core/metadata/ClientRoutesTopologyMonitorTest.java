@@ -3273,22 +3273,46 @@ public class ClientRoutesTopologyMonitorTest {
   // ---- removeRoute() edge cases -------------------------------------------
 
   @Test
-  public void should_remove_several_routes_with_one_publish() {
+  @SuppressWarnings("unchecked")
+  public void should_remove_several_routes_with_one_publish() throws Exception {
+    Field field = ClientRoutesTopologyMonitor.class.getDeclaredField("resolvedRoutesCache");
+    field.setAccessible(true);
+    AtomicReference<Map<UUID, ClientRouteRecord>> cache =
+        (AtomicReference<Map<UUID, ClientRouteRecord>>) field.get(handler);
     UUID a = UUID.randomUUID();
     UUID b = UUID.randomUUID();
     UUID c = UUID.randomUUID();
-    handler.setRoutes(
-        ImmutableMap.of(
-            a, new ClientRouteRecord(a, "127.0.0.1", 9042),
-            b, new ClientRouteRecord(b, "127.0.0.2", 9042),
-            c, new ClientRouteRecord(c, "127.0.0.3", 9042)));
+    UUID absent = UUID.randomUUID();
+    List<Object> lookups = new ArrayList<>();
+    AtomicInteger copies = new AtomicInteger();
+    Map<UUID, ClientRouteRecord> snapshot =
+        new HashMap<UUID, ClientRouteRecord>() {
+          @Override
+          public boolean containsKey(Object key) {
+            lookups.add(key);
+            return super.containsKey(key);
+          }
 
-    handler.removeRoutesForTest(
-        new LinkedHashSet<>(java.util.Arrays.asList(a, b, UUID.randomUUID())));
+          @Override
+          public Set<Entry<UUID, ClientRouteRecord>> entrySet() {
+            copies.incrementAndGet();
+            return super.entrySet();
+          }
+        };
+    snapshot.put(a, new ClientRouteRecord(a, "127.0.0.1", 9042));
+    snapshot.put(b, new ClientRouteRecord(b, "127.0.0.2", 9042));
+    snapshot.put(c, new ClientRouteRecord(c, "127.0.0.3", 9042));
+    cache.set(Collections.unmodifiableMap(snapshot));
+
+    handler.removeRoutesForTest(new LinkedHashSet<>(java.util.Arrays.asList(a, b, absent)));
 
     Map<UUID, ClientRouteRecord> after = handler.getRoutes();
     assertThat(after).containsOnlyKeys(c);
     assertThat(handler.removeRouteCalls).hasValue(0);
+    // Every host is looked up in the original map, which is copied once. Publishing after each host
+    // would look up the later ones in a map that was published in between.
+    assertThat(lookups).containsExactly(a, b, absent);
+    assertThat(copies).hasValue(1);
     assertThatThrownBy(() -> after.remove(c)).isInstanceOf(UnsupportedOperationException.class);
   }
 
