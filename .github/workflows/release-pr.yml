@@ -1,0 +1,123 @@
+name: Release PR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches: [scylla-4.x]
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: release-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    name: Check version-only change
+    if: startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      target: ${{ steps.candidate.outputs.target }}
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      - name: Checkout trusted base helpers
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate release PR
+        id: candidate
+        run: python3 scripts/release/release_pr.py validate-pr
+
+  checks:
+    name: Test and build release
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_MAJOR: '4'
+      RELEASE_GUARD: scripts/release/guard.py
+      RELEASE_LOG_DIR: /tmp/release-logs
+    steps:
+      - name: Checkout exact release PR head
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.candidate.outputs.target }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check for open release blockers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/target.py blockers
+
+      - name: Set up validation Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '11'
+          distribution: temurin
+
+      - name: Validate release tooling
+        run: |
+          python3 "$RELEASE_GUARD" check
+          python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
+
+      - name: Test and build without release credentials
+        run: python3 "$RELEASE_GUARD" run mvn -B --no-transfer-progress -Prelease -Dgpg.skip=true -DskipITs=true verify
+
+      - name: Upload sanitized validation logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-pr-maven-logs
+          path: /tmp/release-logs/*.log
+          if-no-files-found: ignore
+
+  full-internal-ci:
+    name: Full internal pre-release CI
+    needs: candidate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tests.yml
+    with:
+      # The PR head already carries the release version.
+      test-ref: ${{ needs.candidate.outputs.target }}
+      full-suite: true
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  pre-release-integration:
+    name: Pre-release integration matrix
+    needs: candidate
+    permissions:
+      contents: read
+    uses: scylladb/scylla-java-driver-matrix/.github/workflows/driver-integration-matrix.yml@0274f2ee372494bc6ffa16cf6abf44c749f0c8ad # master
+    with:
+      run_apache: false
+      driver_ref: ${{ needs.candidate.outputs.target }}
+      driver_version: ${{ needs.candidate.outputs.version }}
+
+  validation:
+    # release_pr.py requires this exact job name before publication.
+    name: Release PR validation
+    needs: [candidate, checks, full-internal-ci, pre-release-integration]
+    if: always() && startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all release checks
+        env:
+          CANDIDATE: ${{ needs.candidate.result }}
+          CHECKS: ${{ needs.checks.result }}
+          INTERNAL_CI: ${{ needs.full-internal-ci.result }}
+          INTEGRATION: ${{ needs.pre-release-integration.result }}
+        run: |
+          test "$CANDIDATE" = success
+          test "$CHECKS" = success
+          test "$INTERNAL_CI" = success
+          test "$INTEGRATION" = success

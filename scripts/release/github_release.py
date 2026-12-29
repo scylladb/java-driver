@@ -54,11 +54,22 @@ def verify_immutable(value, version):
         raise Invalid('GitHub Release must be published and immutable; inspect it before recovery.')
 
 
+def previous_tag(version, source):
+    """Return the newest earlier release on source's line, for the start of the notes."""
+    # Release commits are reachable only through their tags, so git describe misses them.
+    # Their parents are on the branch.
+    major = version.split('.')[0]
+    for tag in target.git('tag', '--list', '--sort=-version:refname', f'{major}.*.*.*').splitlines():
+        if tag != version and target.is_ancestor(tag + '^', source):
+            return tag
+    raise Invalid('No previous release was found for the release notes.')
+
+
 def publish():
     major = os.environ['RELEASE_MAJOR']
     if (major not in ('3', '4') or os.environ.get('RELEASE_DRY_RUN') != 'false'
-            or os.environ.get('RELEASE_TARGET_TAG') != f'scylla-{major}.x'):
-        raise Invalid('GitHub Releases require a real release from the corresponding branch.')
+            or os.environ.get('RELEASE_TARGET_TAG') != target.RELEASE_PR):
+        raise Invalid('GitHub Releases require a real release from a merged release PR.')
     repository = os.environ['GITHUB_REPOSITORY']
     if repository != 'scylladb/java-driver':
         raise Invalid('Unexpected driver release repository.')
@@ -71,7 +82,7 @@ def publish():
     if existing is None:
         # Like earlier releases: notes generated since this line's previous release, titled
         # by the tag. Four parts skip upstream tags; gh rejects --notes-from-tag with --repo.
-        since = target.git('describe', '--tags', '--abbrev=0', '--match', f'{major}.*.*.*', version + '^')
+        since = previous_tag(version, version + '^')
         gh('release', 'create', version, '--repo', 'github.com/' + repository,
            '--verify-tag', '--generate-notes', '--notes-start-tag', since,
            '--latest' if major == '4' else '--latest=false')
@@ -85,7 +96,10 @@ def publish():
 
 def main():
     try:
-        publish()
+        if sys.argv[1:2] == ['previous-tag']:
+            print(previous_tag(*sys.argv[2:]))
+        else:
+            publish()
         return 0
     except Invalid as error:
         print(str(error), file=sys.stderr)

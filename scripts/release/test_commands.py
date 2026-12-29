@@ -112,11 +112,14 @@ class ReleaseCommandTests(unittest.TestCase):
 
 
     def test_workflow_uses_preserved_recipes_in_target_checkout(self):
-        workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        commands = [script.strip() for script in guard.workflow_commands(workflow)
-                    if 'make -f "$RUNNER_TEMP/release-safety/Makefile"' in script
-                    or script.strip().startswith(
-                        'python3 "$RUNNER_TEMP/release-safety/signing.py" verify-prepared')]
+        release, dry_run = ([script.strip() for script in guard.workflow_commands(
+                                 (ROOT / ".github/workflows" / name).read_text())
+                             if 'make -f "$RUNNER_TEMP/release-safety/Makefile"' in script
+                             or script.strip().startswith(
+                                 'python3 "$RUNNER_TEMP/release-safety/signing.py" verify-prepared')]
+                            for name in ("release.yml", "release-dry-run.yml"))
+        self.assertEqual(release[:2], dry_run[:2])
+        commands = [*release, *dry_run[2:]]
         self.assertEqual(len(commands), 4)
         with tempfile.TemporaryDirectory() as directory:
             root, env = self.fake_environment(directory)
@@ -260,9 +263,10 @@ class ReleaseCommandTests(unittest.TestCase):
 
 
     def test_validation_builds_unsigned_release_artifacts_without_deployment(self):
-        workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        command = next(script for script in guard.workflow_commands(workflow)
-                       if "-Dgpg.skip=true -DskipITs=true verify" in script)
+        dry_run, release_pr = (
+            next(script for script in guard.workflow_commands((ROOT / ".github/workflows" / name).read_text())
+                 if "-Dgpg.skip=true -DskipITs=true verify" in script)
+            for name in ("release-dry-run.yml", "release-pr.yml"))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             maven = root / "mvn"
@@ -287,8 +291,8 @@ class ReleaseCommandTests(unittest.TestCase):
             env.update(PATH=str(root) + os.pathsep + os.environ["PATH"],
                        RELEASE_GUARD=str(ROOT / "scripts/release/guard.py"),
                        RELEASE_LOG_DIR=str(root / "logs"), TRACE=str(root / "trace"), RUNNER_TEMP=str(root), RELEASE_VERSION="4.1.2.3")
-            for skip in ("false", "true"):
-                with self.subTest(skip=skip):
+            for command, skip in ((dry_run, "false"), (dry_run, "true"), (release_pr, "false")):
+                with self.subTest(command=command, skip=skip):
                     result = subprocess.run(
                         ["bash", "-eo", "pipefail", "-c", command], cwd=ROOT,
                         env={**env, "RELEASE_SKIP_TESTS": skip},

@@ -5,8 +5,9 @@
 - Merge queue candidate: the PR checks plus two complete JDK 11 Scylla suites, `LTS-PRIOR` and
   `LATEST`; unit and combined reduced coverage.
 - Push after merge: reuse verified queue coverage under the merged SHA; no test execution.
-- Pre-release: JDK 11/17 build, verification and unit tests; six Cassandra and nine Scylla
-  integration jobs; unit and combined full coverage; existing external compatibility matrix.
+- Release PR (`release/VERSION`): the PR checks, and on the exact PR head JDK 11/17 build,
+  verification and unit tests; six Cassandra and nine Scylla integration jobs; unit and combined
+  full coverage; existing external compatibility matrix.
 - Manual dispatch: full suite by default; select `full-suite: false` for the queue suites.
 
 `tests.yml` implements the reusable workflow. Build and test checkouts use `test-ref`, falling
@@ -38,7 +39,7 @@ informational, with carryforward disabled. No coverage percentage is a merge thr
 Raw execution data and rendered diagnostic reports remain available after failures. A verified
 report is published only if every test required by that profile passed and all execution data is
 present. Fork PRs and Dependabot retain tokenless, nonfatal Codecov handling. Upstream uploads
-fail visibly if refused. Pre-release CI receives only the Codecov token; publishing credentials
+fail visibly if refused. Release PR CI receives only the Codecov token; publishing credentials
 remain confined to the protected release job.
 
 A push runs only the coverage uploader (and independently applicable documentation/metadata
@@ -50,14 +51,12 @@ merges without attributing another candidate's coverage to the merged SHA. Missi
 failed or expired evidence causes an explained skip. Bypass/direct pushes never run tests or
 substitute coverage from another tree.
 
-## Release inputs
+## Release PR checks
 
-Release validation resolves the immutable source SHA and effective version once, then passes
-both to full internal CI and the external compatibility matrix before publishing approval.
-`skip-full-ci` defaults to false. Only selecting it permits a skipped internal suite; failure or
-cancellation still blocks publishing. `skip-tests` retains its meaning for release validation
-project tests and does not skip full internal CI. `skip-integration-matrix` still controls only
-the external matrix. Release helper tests always run. Release authentication is unchanged.
+`release-pr.yml` runs full internal CI and the external compatibility matrix on the head of a
+version-only release PR. `Release PR validation` succeeds only if the version check, release build,
+internal suite and matrix all succeed; none can be skipped. Publication requires that job's
+success on the merged PR's head. See [Driver releases](../scripts/release/README.md).
 
 ## Disabled ruleset and activation
 
@@ -73,9 +72,9 @@ It targets only `refs/heads/scylla-4.x`, requires `CI gate` from the GitHub Acti
 Rollout is a separate follow-up:
 
 1. Merge the workflow PR and confirm the new workflow is registered on `scylla-4.x`.
-2. Verify a publisher bypass for the release workflow's direct signed-history push to
-   `scylla-4.x`. The existing built-in Actions token must not be assumed to bypass the queue.
-   Resolve this before activation, without changing release authentication in this PR.
+2. Confirm that releases need no queue bypass: the release workflow pushes only a tag. A queued
+   release PR must land on the base it was validated against, so queue nothing ahead of it.
+   Do not require `Release PR validation`: it does not run for queue candidates.
 3. Activate the new ruleset while preserving all existing active protections.
 4. Verify one successful queue candidate (including both full Scylla suites and coverage reuse)
    and one deliberately failing candidate that is prevented from merging.

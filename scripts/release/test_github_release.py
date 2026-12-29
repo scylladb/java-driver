@@ -60,9 +60,20 @@ class GitHubReleaseTests(unittest.TestCase):
                     'git', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgSign=false',
                     '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', *args,
                 ], cwd=repo, text=True, stderr=subprocess.PIPE).strip()
-            git('init', '-q')
+            git('init', '-q', '--initial-branch=main')
+            git('commit', '--allow-empty', '-qm', 'Initial')
+            # Older release commits are on the branch; newer ones only on their tags.
+            git('commit', '--allow-empty', '-qm', 'Older release')
+            git('tag', '-a', major + '.1.2.1', '-m', 'Older release')
+            git('checkout', '-q', '--detach')
             git('commit', '--allow-empty', '-qm', 'Previous release')
             git('tag', '-a', major + '.1.2.2', '-m', 'Previous release')
+            git('checkout', '-q', 'main')
+            git('checkout', '-q', '--orphan', 'other')
+            git('commit', '--allow-empty', '-qm', 'Other line')
+            git('commit', '--allow-empty', '-qm', 'Other release')
+            git('tag', '-a', major + '.0.9.9', '-m', 'Other release')
+            git('checkout', '-q', 'main')
             git('commit', '--allow-empty', '-qm', 'Upstream release')
             git('tag', '-a', major + '.1.3', '-m', 'Upstream three-part tag')
             git('commit', '--allow-empty', '-qm', 'Fixture')
@@ -74,7 +85,7 @@ class GitHubReleaseTests(unittest.TestCase):
             with patch.dict(os.environ, {
                     'PATH': str(root) + os.pathsep + os.environ['PATH'],
                     'RELEASE_MAJOR': major, 'RELEASE_VERSION': version,
-                    'RELEASE_TARGET_TAG': f'scylla-{major}.x', 'RELEASE_DRY_RUN': 'false',
+                    'RELEASE_TARGET_TAG': 'release-pr', 'RELEASE_DRY_RUN': 'false',
                     'GITHUB_REPOSITORY': 'scylladb/java-driver',
                     'GH_TOKEN': 'test-only-github-token', 'STATE': str(root / 'state.json'),
                     'TRACE': str(root / 'trace.jsonl'),
@@ -107,6 +118,16 @@ class GitHubReleaseTests(unittest.TestCase):
                 self.assertIn('github.com/scylladb/java-driver', creates[0])
                 self.assertIn('--latest' if major == '4' else '--latest=false', creates[0])
                 self.assertNotIn('--draft', creates[0])
+
+    def test_previous_tag_covers_releases_on_and_off_the_branch(self):
+        with self.fixture() as (_, git, _):
+            self.assertEqual(github_release.previous_tag('4.1.2.3', '4.1.2.3^'), '4.1.2.2')
+            self.assertEqual(github_release.previous_tag('4.1.2.4', 'HEAD'), '4.1.2.3')
+            git('tag', '-d', '4.1.2.2')
+            self.assertEqual(github_release.previous_tag('4.1.2.3', '4.1.2.3^'), '4.1.2.1')
+            git('tag', '-d', '4.1.2.1')
+            with self.assertRaises(github_release.Invalid):
+                github_release.previous_tag('4.1.2.3', '4.1.2.3^')
 
     def test_unsigned_or_foreign_preparation_stops_before_any_github_request(self):
         with self.fixture() as (root, _, verify):
@@ -161,7 +182,8 @@ class GitHubReleaseTests(unittest.TestCase):
 
     def test_dry_runs_historical_targets_wrong_lines_and_forks_cannot_publish(self):
         for extra in ({'RELEASE_DRY_RUN': 'true'}, {'RELEASE_DRY_RUN': ''},
-                      {'RELEASE_TARGET_TAG': '4.1.2.3'}, {'RELEASE_MAJOR': '3'},
+                      {'RELEASE_TARGET_TAG': '4.1.2.3'}, {'RELEASE_TARGET_TAG': 'scylla-4.x'},
+                      {'RELEASE_MAJOR': '3'},
                       {'RELEASE_MAJOR': '5'}, {'RELEASE_VERSION': '3.1.2.3'},
                       {'GITHUB_REPOSITORY': 'someone/java-driver'}):
             with self.subTest(extra=extra), self.fixture() as (root, _, verify), \
@@ -208,19 +230,22 @@ class GitHubReleaseTests(unittest.TestCase):
 
     def test_workflow_publishes_after_push_inside_protected_release_job_only(self):
         workflow = (ROOT / '.github/workflows/release.yml').read_text()
-        validation, publishing = workflow.split('\n  release:\n', 1)
+        handoff, publishing = workflow.split('\n  release:\n', 1)
         publishing, docs = publishing.split('\n  publish-docs:\n', 1)
-        self.assertNotIn('github_release.py', validation)
+        self.assertNotIn('github_release.py', handoff)
         self.assertIn('environment: release', publishing)
-        major = '3' if "RELEASE_MAJOR: '3'" in workflow else '4'
         step = publishing.split('- name: Publish immutable GitHub Release', 1)[1].split(
             '\n      - name:', 1)[0]
-        self.assertIn(f"inputs.dry-run == false && inputs.target-tag == 'scylla-{major}.x'", step)
+        self.assertNotIn('        if:', step)
         self.assertIn('GH_TOKEN: ${{ github.token }}', step)
-        self.assertIn('RELEASE_DRY_RUN: ${{ inputs.dry-run }}', step)
+        self.assertIn("RELEASE_DRY_RUN: 'false'", step)
         self.assertIn('python3 "$RUNNER_TEMP/release-safety/github_release.py"', step)
-        self.assertLess(publishing.index('HEAD:refs/heads/'), publishing.index('github_release.py'))
+        self.assertLess(publishing.index('Push signed release tag'), publishing.index('github_release.py'))
         self.assertIn("needs.release.result == 'success'", docs)
+        dry_run = (ROOT / '.github/workflows/release-dry-run.yml').read_text()
+        self.assertNotIn('github_release.py', dry_run)
+        self.assertNotIn(': write', dry_run)
+        self.assertNotIn('git push', dry_run)
         guard.check_policy(ROOT)
 
 

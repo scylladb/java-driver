@@ -10,12 +10,21 @@ import sys
 import xml.etree.ElementTree as ET
 
 
+# Target of a real release: the source comes from a merged release PR, not from an input.
+RELEASE_PR = 'release-pr'
+
+
 class Invalid(ValueError):
     pass
 
 
 def git(*args):
     return subprocess.check_output(['git', *args], text=True, stderr=subprocess.PIPE).strip()
+
+
+def is_ancestor(commit, ref):
+    return subprocess.run(['git', 'merge-base', '--is-ancestor', commit, ref],
+                          capture_output=True).returncode == 0
 
 
 def version(major, value):
@@ -56,10 +65,16 @@ def checkout(major, target, commit):
     if not re.fullmatch('[0-9a-f]{40}', commit):
         raise Invalid('Invalid validated commit.')
     branch = f'scylla-{major}.x'
-    if target != branch:
+    if target not in (branch, RELEASE_PR):
         version(major, target)
     git('fetch', '--no-tags', 'origin', commit)
-    if target == branch:
+    if target == RELEASE_PR:
+        # The parent of a merged release PR; the branch may have moved on since.
+        git('fetch', '--no-tags', 'origin', 'refs/heads/' + branch)
+        if not is_ancestor(commit, 'FETCH_HEAD'):
+            raise Invalid('Release source is not on the release branch.')
+        git('checkout', '-B', branch, commit)
+    elif target == branch:
         check_branch(major, commit)
         git('checkout', '-B', branch, commit)
     else:
