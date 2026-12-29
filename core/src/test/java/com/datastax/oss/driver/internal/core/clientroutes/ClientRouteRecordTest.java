@@ -70,7 +70,13 @@ public class ClientRouteRecordTest {
       assertThat(new ClientRouteRecord(HOST_ID, address, 9042).getHostname()).isEqualTo(address);
     }
     for (String address :
-        new String[] {"example.com%eth0", "fe80::1%", "fe80::1%bad%scope", "[fe80::1%eth0]:9042"}) {
+        new String[] {
+          "example.com%eth0",
+          "proxy.example.com:9042%eth0",
+          "fe80::1%",
+          "fe80::1%bad%scope",
+          "[fe80::1%eth0]:9042"
+        }) {
       assertThatThrownBy(() -> new ClientRouteRecord(HOST_ID, address, 9042))
           .isInstanceOf(IllegalArgumentException.class);
     }
