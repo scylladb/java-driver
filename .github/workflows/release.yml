@@ -132,7 +132,7 @@ jobs:
     if: inputs.skip-integration-matrix == false
     permissions:
       contents: read
-    uses: scylladb/scylla-java-driver-matrix/.github/workflows/driver-integration-matrix.yml@master
+    uses: scylladb/scylla-java-driver-matrix/.github/workflows/driver-integration-matrix.yml@0274f2ee372494bc6ffa16cf6abf44c749f0c8ad # master
     with:
       run_apache: false
       driver_ref: ${{ needs.validate.outputs.ref }}
