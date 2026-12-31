@@ -6,6 +6,6 @@
   },
   "dependencies": {
     "js-yaml": "5.6.0",
-    "minimatch": "11.0.13"
+    "minimatch": "11.0.28"
   }
 }
