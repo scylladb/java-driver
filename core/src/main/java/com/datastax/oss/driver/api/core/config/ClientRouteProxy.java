@@ -17,10 +17,10 @@
  */
 package com.datastax.oss.driver.api.core.config;
 
+import com.datastax.oss.driver.internal.core.clientroutes.ClientRouteAddressValidator;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import java.util.Objects;
-import java.util.regex.Pattern;
 import net.jcip.annotations.Immutable;
 
 /**
@@ -33,13 +33,6 @@ import net.jcip.annotations.Immutable;
  */
 @Immutable
 public final class ClientRouteProxy {
-
-  /**
-   * Pattern for valid hostnames and IP addresses: alphanumeric characters, dots, hyphens,
-   * underscores, colons (for IPv6), and brackets (for bracketed IPv6 notation). Strings that don't
-   * match will be rejected early rather than failing with a confusing DNS resolution error later.
-   */
-  private static final Pattern VALID_HOSTNAME_OR_IP = Pattern.compile("^[a-zA-Z0-9._:\\[\\]-]+$");
 
   private final String connectionId;
   private final String connectionAddrOverride;
@@ -68,48 +61,9 @@ public final class ClientRouteProxy {
       throw new IllegalArgumentException("connectionId must not be empty");
     }
     if (connectionAddrOverride != null) {
-      if (connectionAddrOverride.trim().isEmpty()) {
-        throw new IllegalArgumentException(
-            "connectionAddrOverride must not be empty or blank when non-null");
-      }
-      if (containsPort(connectionAddrOverride)) {
-        throw new IllegalArgumentException(
-            "connectionAddrOverride must be a plain hostname or IP address without a port, got: "
-                + connectionAddrOverride);
-      }
-      if (!VALID_HOSTNAME_OR_IP.matcher(connectionAddrOverride).matches()) {
-        throw new IllegalArgumentException(
-            "connectionAddrOverride contains invalid characters "
-                + "(expected hostname or IP address with only alphanumeric characters, "
-                + "dots, hyphens, underscores, colons, or brackets): "
-                + connectionAddrOverride);
-      }
+      ClientRouteAddressValidator.validate(connectionAddrOverride, "connectionAddrOverride");
     }
     this.connectionAddrOverride = connectionAddrOverride;
-  }
-
-  /**
-   * Returns {@code true} if the address string appears to contain a port suffix. Handles plain
-   * {@code host:port} and IPv6 bracketed {@code [host]:port} notation.
-   */
-  private static boolean containsPort(@NonNull String addr) {
-    if (addr.startsWith("[")) {
-      // IPv6 bracketed notation: [host]:port
-      int closeBracket = addr.indexOf(']');
-      return closeBracket > 0
-          && closeBracket + 1 < addr.length()
-          && addr.charAt(closeBracket + 1) == ':';
-    }
-    int colonIdx = addr.lastIndexOf(':');
-    if (colonIdx < 0) {
-      return false;
-    }
-    // Leading colon (e.g. ":9042") — treat as port-only, no valid hostname
-    if (colonIdx == 0) {
-      return true;
-    }
-    // Multiple colons means bare IPv6 address (e.g. "::1"), not host:port
-    return addr.indexOf(':') == colonIdx;
   }
 
   /** Returns the connection ID for this endpoint. */
