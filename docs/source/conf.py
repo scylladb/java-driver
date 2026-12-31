@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 
+import json
 import os
 import re
 from datetime import date
 from pathlib import Path
+from urllib.parse import quote
 from sphinx_scylladb_theme.utils import multiversion_regex_builder
 from redirects_cli import cli as redirects_cli
 
@@ -207,6 +209,37 @@ def redirect_api_page_to_javadoc(app, exception):
     out_file = Path(app.outdir) / 'api.html'
     redirects_cli.create(redirect_to=redirect_to, out_file=str(out_file))
 
+def fix_source_links(app, exception):
+    # The theme constructs its edit and view-source URLs from Sphinx's staged
+    # filename. Restore the GitHub path recorded before copying/renaming sources.
+    if exception is not None or app.builder.name not in ('html', 'dirhtml'):
+        return
+    manifest = Path(app.srcdir) / '.source-paths.json'
+    if not manifest.is_file():
+        return
+    sources = json.loads(manifest.read_text(encoding='utf-8'))
+    options = app.config.html_theme_options
+    github = 'https://github.com/' + options['github_repository']
+    branch = options['default_branch']
+    prefix = options['conf_py_path']
+    for docname in app.env.found_docs:
+        staged = Path(app.env.doc2path(docname, base=False)).as_posix()
+        original = sources.get(staged)
+        if original is None or original == prefix + staged:
+            continue
+        output = Path(app.builder.get_outfilename(docname))
+        if not output.is_file():
+            continue
+        html = output.read_text(encoding='utf-8')
+        updated = html
+        for attribute, action in (('href', 'edit'), ('data-view-source-url', 'blob')):
+            base = f'{github}/{action}/{branch}/'
+            updated = updated.replace(f'{attribute}="{base}{prefix}{staged}"',
+                                      f'{attribute}="{base}{quote(original, safe="/")}"')
+        if updated != html:
+            output.write_text(updated, encoding='utf-8')
+
+
 def setup(app):
     # Replace DataStax links
     current_slug = os.getenv("SPHINX_MULTIVERSION_NAME", "stable")
@@ -222,4 +255,5 @@ def setup(app):
     app.add_config_value('replacements', replacements, True)
     app.connect('source-read', replace_relative_links)
     app.connect('source-read', rewrite_links_for_myst)
+    app.connect('build-finished', fix_source_links, priority=400)
     app.connect('build-finished', redirect_api_page_to_javadoc)
