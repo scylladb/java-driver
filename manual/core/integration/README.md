@@ -34,7 +34,7 @@ Note: guidelines to build a GraalVM native image can be found [here](../graalvm)
 ### Which artifact(s) should I use?
 
 There are multiple driver artifacts under the group id
-[com.datastax.oss](https://search.maven.org/search?q=g:com.datastax.oss). Here's how to pick the
+[com.scylladb][central_oss]. Here's how to pick the
 right dependencies:
 
 <table>
@@ -336,10 +336,10 @@ $ ./gradlew execute
 BUILD SUCCESSFUL
 ```
 
-#### Manually (from the binary tarball)
+#### Manually
 
-If your build tool can't fetch dependencies from Maven central, we publish a binary tarball on the 
-[DataStax download server][downloads].
+If your build tool can't fetch dependencies from Maven central automatically, you can download the
+driver JARs and their dependencies manually from [Maven central][central_oss].
 
 The driver and its dependencies must be in the compile-time classpath. Application resources, such
 as `application.conf` and `logback.xml` in our previous examples, must be in the runtime classpath.
@@ -660,10 +660,9 @@ The remaining core driver dependencies are the only ones that are truly mandator
   completely transparent to third-party code;
 * the [SLF4J](https://www.slf4j.org/) API for [logging](../logging/).
 
-[central_oss]: https://search.maven.org/#search%7Cga%7C1%7Ccom.datastax.oss
+[central_oss]: https://central.sonatype.com/namespace/com.scylladb
 [maven_pom]: https://maven.apache.org/guides/introduction/introduction-to-the-pom.html
 [gradle_init]: https://guides.gradle.org/creating-new-gradle-builds/
-[downloads]: http://downloads.datastax.com/java-driver/
 [guava]: https://github.com/google/guava/issues/2721
 [annotation processing]: https://docs.oracle.com/javase/8/docs/technotes/tools/windows/javac.html#sthref65
 

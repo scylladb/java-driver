@@ -17,6 +17,6 @@
  */
 /**
  * Implementation of the driver configuration based on the <a
- * href="https://github.com/typesafehub/config">Typesafe config</a> library.
+ * href="https://github.com/lightbend/config">Typesafe config</a> library.
  */
 package com.datastax.oss.driver.internal.core.config.typesafe;

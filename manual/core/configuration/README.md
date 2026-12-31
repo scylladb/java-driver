@@ -550,10 +550,10 @@ config.getDefaultProfile().getInt(MyCustomOption.AWESOMENESS_FACTOR);
 [DriverConfigLoader.fromUrl]:             https://docs.datastax.com/en/drivers/java/4.17/com/datastax/oss/driver/api/core/config/DriverConfigLoader.html#fromUrl-java.net.URL-
 [DriverConfigLoader.programmaticBuilder]: https://docs.datastax.com/en/drivers/java/4.17/com/datastax/oss/driver/api/core/config/DriverConfigLoader.html#programmaticBuilder--
 
-[Typesafe Config]: https://github.com/typesafehub/config
-[config standard behavior]: https://github.com/typesafehub/config#standard-behavior
+[Typesafe Config]: https://github.com/lightbend/config
+[config standard behavior]: https://github.com/lightbend/config#standard-behavior
 [reference.conf]: reference/
-[HOCON]: https://github.com/typesafehub/config/blob/master/HOCON.md
+[HOCON]: https://github.com/lightbend/config/blob/master/HOCON.md
 [API conventions]: ../../api_conventions
 
 ```{eval-rst}

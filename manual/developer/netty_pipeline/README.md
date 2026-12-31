@@ -163,8 +163,8 @@ The [user-facing API](../../core/ssl/) (`advanced.ssl-engine-factory` in the con
 default SSL implementation.
 
 The driver can also work with Netty's [native
-integration](https://netty.io/wiki/requirements-for-4.x.html#tls-with-openssl) with OpenSSL or
-boringssl. This requires a bit of custom development against the internal API:
+integration](https://github.com/netty/netty/wiki/Requirements-for-4.x#tls-with-openssl) with
+OpenSSL or boringssl. This requires a bit of custom development against the internal API:
 
 * add a dependency to one of the `netty-tcnative` artifacts, following [these
   instructions](http://netty.io/wiki/forked-tomcat-native.html);
@@ -176,5 +176,5 @@ boringssl. This requires a bit of custom development against the internal API:
   `buildSslHandlerFactory` to plug your custom implementation.
 
 [SslContext]: https://netty.io/4.1/api/io/netty/handler/ssl/SslContext.html
-[SslContext.newHandler]: https://netty.io/4.1/api/io/netty/handler/ssl/SslContext.html#newHandler-io.netty.buffer.ByteBufAllocator-
-[SslContextBuilder.forClient]: https://netty.io/4.1/api/io/netty/handler/ssl/SslContextBuilder.html#forClient--
+[SslContext.newHandler]: https://netty.io/4.1/api/io/netty/handler/ssl/SslContext.html#newHandler(io.netty.buffer.ByteBufAllocator)
+[SslContextBuilder.forClient]: https://netty.io/4.1/api/io/netty/handler/ssl/SslContextBuilder.html#forClient()

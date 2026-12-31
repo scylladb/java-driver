@@ -49,8 +49,8 @@ Compression must be set before opening a session, it cannot be changed at runtim
 Two algorithms are supported out of the box: [LZ4](https://github.com/yawkat/lz4-java) and
 [Snappy](http://google.github.io/snappy/). The LZ4 implementation is a good first choice; it offers
 fallback implementations in case native libraries fail to load and
-[benchmarks](http://java-performance.info/performance-general-compression/) suggest that it offers
-better performance and compression ratios over Snappy.
+[benchmarks](https://lz4.github.io/lz4-java/1.8.0/lz4-compression-benchmark/) suggest that it offers
+better performance than Snappy.
 
 Both implementations rely on third-party libraries, declared by the driver as *optional*
 dependencies; if you enable compression, you need to explicitly depend on the corresponding library
@@ -101,4 +101,4 @@ Dependency:
 
 Always double-check the exact Snappy version needed; you can find it in the driver's [parent POM].
 
-[parent POM]: https://search.maven.org/search?q=g:com.datastax.oss%20AND%20a:java-driver-parent&core=gav
+[parent POM]: https://central.sonatype.com/artifact/com.scylladb/java-driver-parent

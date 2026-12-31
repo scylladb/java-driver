@@ -761,7 +761,7 @@ The following methods were deprecated and will be removed in the next major vers
 
 Driver 4.10.0 also re-introduced a retry policy whose behavior is equivalent to the
 `DowngradingConsistencyRetryPolicy` from driver 3.x. See this
-[FAQ entry](https://docs.datastax.com/en/developer/java-driver/4.11/faq/#where-is-downgrading-consistency-retry-policy)
+[FAQ entry](https://docs.datastax.com/en/developer/java-driver/4.11/faq/#where-is-downgrading-consistency-retry-policy-from-driver-3)
 for more information.
 
 [`RetryVerdict`]: https://docs.datastax.com/en/drivers/java/4.11/com/datastax/oss/driver/api/core/retry/RetryVerdict.html

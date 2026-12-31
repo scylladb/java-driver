@@ -114,10 +114,10 @@ before compilation:
 </plugin>
 ```
 
-[maven_kotlin_java]: https://kotlinlang.org/docs/reference/using-maven.html#compiling-kotlin-and-java-sources
-[maven_kapt]: https://kotlinlang.org/docs/reference/kapt.html#using-in-maven
+[maven_kotlin_java]: https://kotlinlang.org/docs/maven-configure-project.html#compile-kotlin-and-java-sources
+[maven_kapt]: https://kotlinlang.org/docs/kapt.html#set-up-in-maven
 [gradle_kotlin]: https://kotlinlang.org/docs/reference/using-gradle.html
-[gradle_kapt]: https://kotlinlang.org/docs/reference/kapt.html#using-in-gradle
+[gradle_kapt]: https://kotlinlang.org/docs/kapt.html#set-up-in-gradle
 [data classes]: https://kotlinlang.org/docs/reference/data-classes.html
 [KT-4779]: https://youtrack.jetbrains.com/issue/KT-4779
 
