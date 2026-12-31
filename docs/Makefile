@@ -26,6 +26,7 @@ setup:
 	$(UV) sync
 	@if [ ! -d "$(SOURCEDIR)" ]; then mkdir -p "$(SOURCEDIR)"; fi
 	cp -RL source/* $(SOURCEDIR)
+	$(UV) run python _utils/record-source-paths.py .. source $(SOURCEDIR)/.source-paths.json
 	cd $(SOURCEDIR) && find . -name README.md -execdir mv '{}' index.md ';'
 	cd $(SOURCEDIR) && find . -name README.rst -execdir mv '{}' index.rst ';'
 
@@ -100,6 +101,7 @@ redirects: setup
 .PHONY: test
 test: setup
 	$(SPHINXBUILD) -b dirhtml $(TESTSPHINXOPTS) $(BUILDDIR)/dirhtml
+	$(UV) run python _utils/check-source-links.py $(BUILDDIR)/dirhtml
 	@echo
 	@echo "Build finished. The HTML pages are in $(BUILDDIR)/dirhtml."
 
