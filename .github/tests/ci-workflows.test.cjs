@@ -9,6 +9,8 @@ const yaml = require('js-yaml');
 const workflow = name => yaml.load(readFileSync(join(__dirname, '../workflows/', name), 'utf8'));
 const ci = workflow('tests.yml');
 const release = workflow('release.yml');
+const releasePr = workflow('release-pr.yml');
+const dryRun = workflow('release-dry-run.yml');
 
 // Evaluate the actual, deliberately small boolean/matrix expressions in the workflows.
 function expression(source, inputs = {}, needs = {}, event = 'pull_request', context = {}) {
@@ -105,25 +107,76 @@ test('CI gate rejects missing, failed, cancelled and unexpectedly skipped requir
   }
 });
 
-test('release pins both suites and admits skipped CI only with the matching explicit skip', () => {
-  const internal = release.jobs['full-internal-ci'];
-  assert.equal(internal.needs, 'validate');
+test('release PR gate requires both suites on the exact PR head', () => {
+  assert.deepEqual(Object.keys(releasePr.on), ['pull_request']);
+  assert.deepEqual(releasePr.on.pull_request.branches, ['scylla-4.x']);
+  const {candidate, checks, validation: gate, 'full-internal-ci': internal,
+    'pre-release-integration': external} = releasePr.jobs;
+  assert.match(candidate.if, /head_ref, 'release\/'/);
+  assert.equal(candidate.steps[0].with.ref, '${{ github.event.pull_request.base.sha }}');
+  assert.equal(checks.steps[0].with.ref, '${{ needs.candidate.outputs.target }}');
+  assert.equal(internal.needs, 'candidate');
   assert.equal(internal.uses, './.github/workflows/tests.yml');
-  assert.equal(internal.with['test-ref'], '${{ needs.validate.outputs.ref }}');
-  assert.equal(internal.with['driver-version'], '${{ needs.validate.outputs.version }}');
+  assert.equal(internal.with['test-ref'], '${{ needs.candidate.outputs.target }}');
+  assert.equal(internal.with['driver-version'], undefined);
   assert.equal(internal.with['full-suite'], true);
   assert.deepEqual(Object.keys(internal.secrets), ['CODECOV_TOKEN']);
-  assert.equal(release.on.workflow_dispatch.inputs['skip-full-ci'].default, false);
-  for (const fullSkip of [false, true]) for (const matrixSkip of [false, true]) {
-    for (const state of ['success', 'failure', 'cancelled', 'skipped']) {
-      const needs = {validate: {result: 'success'}, 'full-internal-ci': {result: state}, 'pre-release-integration': {result: 'success'}};
-      const inputs = {'skip-full-ci': fullSkip, 'skip-integration-matrix': matrixSkip};
-      assert.equal(expression(release.jobs.release.if, inputs, needs), state === 'success' || (state === 'skipped' && fullSkip));
-      needs['full-internal-ci'].result = 'success';
-      needs['pre-release-integration'].result = state;
-      assert.equal(expression(release.jobs.release.if, inputs, needs), state === 'success' || (state === 'skipped' && matrixSkip));
+  assert.equal(external.with.driver_ref, '${{ needs.candidate.outputs.target }}');
+  assert.equal(external.with.driver_version, '${{ needs.candidate.outputs.version }}');
+  // A called workflow may not request more than its caller grants, or the run never starts.
+  assert.deepEqual(internal.permissions, ci.permissions);
+  for (const job of Object.values(ci.jobs)) {
+    for (const [scope, access] of Object.entries(job.permissions ?? {})) {
+      assert.equal(internal.permissions[scope], access);
     }
   }
+  assert.match(gate.if, /^always\(\)/);
+  assert.deepEqual([...gate.needs].sort(), Object.keys(releasePr.jobs).filter(x => x !== 'validation').sort());
+  const env = Object.keys(gate.steps[0].env);
+  assert.equal(env.length, gate.needs.length);
+  const run = data => python(gate.steps[0], data).status;
+  const passed = Object.fromEntries(env.map(name => [name, 'success']));
+  assert.equal(run(passed), 0);
+  for (const name of env) for (const state of ['failure', 'cancelled', 'skipped', '']) {
+    assert.notEqual(run({...passed, [name]: state}), 0, `${name}/${state}`);
+  }
+});
+
+test('a merged release PR publishes only its tag and then the docs', () => {
+  assert.deepEqual(release.on.push, {branches: ['scylla-4.x'], paths: ['pom.xml']});
+  assert.deepEqual(Object.keys(release.on), ['push', 'workflow_dispatch']);
+  assert.deepEqual(Object.keys(release.on.workflow_dispatch.inputs), ['pr']);
+  assert.equal(release.on.workflow_dispatch.inputs.pr.required, true);
+  const {handoff, release: publish, 'publish-docs': docs} = release.jobs;
+  assert.deepEqual(handoff.permissions, {actions: 'read', contents: 'read', 'pull-requests': 'read'});
+  assert.equal(publish.needs, 'handoff');
+  assert.equal(publish.if, "needs.handoff.outputs.release == 'true'");
+  assert.equal(publish.environment, 'release');
+  assert.equal(release.concurrency, undefined);
+  for (const job of [handoff, publish]) assert.equal(job.steps[0].with['persist-credentials'], false);
+  const pushes = publish.steps.filter(step => step.run?.includes('git push'));
+  assert.equal(pushes.length, 1);
+  assert.match(pushes[0].run, /^git push origin "refs\/tags\/\$RELEASE_VERSION"$/m);
+  // Docs build from release tags, so every tag must be fetched, on the branch or not.
+  assert.equal(docs.needs, 'release');
+  assert.equal(docs.uses, './.github/workflows/docs-pages.yml');
+  const pages = workflow('docs-pages.yml').jobs.release;
+  assert.equal(pages.steps[0].with['fetch-depth'], 0);
+  assert.deepEqual(docs.permissions, pages.permissions);
+});
+
+test('dry run is separate and read-only', () => {
+  assert.deepEqual(Object.keys(dryRun.on.workflow_dispatch.inputs), ['skip-tests', 'target-tag', 'release-version']);
+  for (const job of Object.values(dryRun.jobs)) {
+    assert.deepEqual(job.permissions, {contents: 'read'});
+    assert.equal(job.steps[0].with['persist-credentials'], false);
+  }
+  assert.equal(dryRun.jobs.release.needs, 'validate');
+  assert.deepEqual(dryRun.jobs.release.concurrency, release.jobs.release.concurrency);
+  assert.ok(!JSON.stringify(dryRun).includes('git push'));
+});
+
+test('CI jobs build the requested source and version', () => {
   for (const job of Object.values(ci.jobs)) for (const step of job.steps ?? []) {
     if (step.uses?.startsWith('actions/checkout@')) {
       assert.equal(step.with.ref, '${{ inputs.test-ref || github.sha }}');

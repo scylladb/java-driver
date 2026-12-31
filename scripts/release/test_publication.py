@@ -93,7 +93,11 @@ class PublicationTests(unittest.TestCase):
         with self.signer.repository() as directory:
             _, _, logs = self.bundle(directory)
             statuses = [self.status('VALIDATED'), None, self.status('PUBLISHING'), self.status('PUBLISHED')]
-            with patch.object(publication, 'api', side_effect=statuses) as api, \
+            # The release branch may advance during publication; only the merged source matters.
+            with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RELEASE_TARGET_TAG': 'release-pr',
+                                         'RELEASE_BASE_COMMIT': 'a' * 40}), \
+                    patch.object(publication, 'api', side_effect=statuses) as api, \
+                    patch.object(publication.target, 'check_branch', side_effect=AssertionError), \
                     patch.object(publication.target, 'blockers'), patch.object(publication.time, 'sleep'):
                 publication.finish('publish')
             self.assertEqual([call.args for call in api.call_args_list], [
@@ -104,22 +108,16 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(report['outcome'], 'published')
             self.assertEqual(report['signed_files'], 2)
 
-    def test_blockers_and_moved_branch_are_rechecked_after_upload_before_publication(self):
+    def test_blockers_are_rechecked_after_upload_before_publication(self):
         with self.signer.repository() as directory:
             self.bundle(directory)
-            with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RELEASE_TARGET_TAG': 'scylla-4.x',
-                                         'RELEASE_BASE_COMMIT': 'a' * 40}):
-                for gate in ('blockers', 'check_branch'):
-                    with patch.object(publication, 'api', return_value=self.status('VALIDATED')) as api, \
-                            patch.object(publication.target, 'blockers') as blockers, \
-                            patch.object(publication.target, 'check_branch') as branch:
-                        (blockers if gate == 'blockers' else branch).side_effect = publication.target.Invalid('Gate closed')
-                        with self.assertRaises(publication.target.Invalid):
-                            publication.finish('publish')
-                        self.assertEqual(len(api.call_args_list), 1)
-                        blockers.assert_called_once_with('4')
-                        if gate == 'check_branch':
-                            branch.assert_called_once_with('4', 'a' * 40)
+            with patch.object(publication, 'api', return_value=self.status('VALIDATED')) as api, \
+                    patch.object(publication.target, 'blockers',
+                                 side_effect=publication.target.Invalid('Gate closed')) as blockers:
+                with self.assertRaises(publication.target.Invalid):
+                    publication.finish('publish')
+                self.assertEqual(len(api.call_args_list), 1)
+                blockers.assert_called_once_with('4')
 
     def test_dry_run_deletes_only_its_validated_unpublished_deployment(self):
         with self.signer.repository() as directory:

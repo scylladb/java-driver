@@ -177,9 +177,6 @@ def finish(mode):
     if mode == 'publish':
         major = state['version'].split('.')[0]
         target.blockers(major)
-        if os.environ.get('GITHUB_ACTIONS') == 'true':
-            if os.environ.get('RELEASE_TARGET_TAG') == 'scylla-' + major + '.x':
-                target.check_branch(major, os.environ['RELEASE_BASE_COMMIT'])
         api('POST', 'deployment/' + identifier)
         wait_for(identifier, 'PUBLISHED')
         outcome = 'published'

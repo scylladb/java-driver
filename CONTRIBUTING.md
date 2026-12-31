@@ -596,7 +596,8 @@ version has a known vulnerability or when a new feature is needed.
 
 ## Release blockers
 
-An open issue labelled `release-blocker` fails every non-dry-run `Release` workflow it applies to.
+An open issue labelled `release-blocker` fails validation of every release
+pull request it applies to, and publication if it is open after the merge. Dry runs ignore it.
 Use the label only for a defect that must not ship. Never put it on work that a release itself
 resolves, such as publishing docs for a new version: that issue would block the release that
 fixes it.
@@ -676,7 +677,8 @@ cleaned, and other synchronization paths may restore previously copied metadata.
 Before starting a release:
 
 1. Identify the intended new release version and full `scylla-4.x` source commit SHA. Fetch the
-   release tags and select the previous reachable four-part `4.*.*.*` tag, as the publisher does.
+   release tags and select the previous four-part `4.*.*.*` tag of this line, as the publisher does.
+   `git describe` misses it: release commits are reachable only through their tags.
    Run this content-only request in a fresh clone of `scylladb/java-driver`, without fork-only
    local tags. Replace both placeholder values before running it:
 
@@ -690,7 +692,7 @@ Before starting a release:
    if git show-ref --verify --quiet "refs/tags/$RELEASE_VERSION"; then
      NOTES_BASE="$RELEASE_VERSION^"
    fi
-   PREVIOUS_TAG=$(git describe --tags --abbrev=0 --match '4.*.*.*' "$NOTES_BASE")
+   PREVIOUS_TAG=$(python3 scripts/release/github_release.py previous-tag "$RELEASE_VERSION" "$NOTES_BASE")
    gh api --method POST --hostname github.com \
      repos/scylladb/java-driver/releases/generate-notes \
      -f tag_name="$RELEASE_VERSION" -f target_commitish="$SOURCE_SHA" \
@@ -730,12 +732,12 @@ Before starting a release:
 4. Generate another explicit-range preview after classification and label verification. Repeat
    the range and label checks if the source branch/commit, tags, releases, PR associations or
    relevant labels change, or if the preview's boundary or entries differ. Stop if the boundary
-   cannot be verified. Start the existing release process only after these checks.
+   cannot be verified. Merge the release pull request only after these checks. The pull requests
+   that set the release and next development versions appear in the next release's notes.
 
 This is a point-in-time manual check. The publisher generates notes again and does not bind them
-to a retained preview. Release preparation may add commits after the selected source snapshot;
-changes after verification can invalidate the preview. There is no guarantee of atomicity, race
-freedom or exact equality between the preview range and later published notes. Publication remains
+to a retained preview. Changes after verification can invalidate the preview. There is no
+guarantee of atomicity, race freedom or exact equality between the preview range and later published notes. Publication remains
 asynchronous, with no automated barrier waiting for classification. If verification is missed or
 becomes stale, immutable notes can retain omissions or unwanted support entries. Later backfill
 does not rewrite published notes, and no automated synchronization follow-up is scheduled.

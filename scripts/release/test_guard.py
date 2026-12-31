@@ -58,6 +58,25 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(guard.Unsafe, "sanitized log capture"):
                 guard.check_policy(root)
 
+    def test_dry_run_workflow_requires_the_same_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / ".github", root / ".github")
+            shutil.copy(ROOT / "pom.xml", root / "pom.xml")
+            path = root / ".github/workflows/release-dry-run.yml"
+            original = path.read_text()
+            command = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            self.assertIn(command, original)
+            for text in (original.replace(command, "run: mvn release:perform"),
+                         original.replace("RELEASE_GUARD", "GUARD"),
+                         original.replace("if: always()", "if: success()")):
+                path.write_text(text)
+                with self.assertRaises(guard.Unsafe):
+                    guard.check_policy(root)
+            # Historical targets have no separate dry-run workflow.
+            path.unlink()
+            guard.check_policy(root)
+
     def test_sourced_release_scripts_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -73,7 +92,7 @@ class ReleaseTests(unittest.TestCase):
                         guard.check_policy(root)
                     (root / "Makefile").unlink()
                     workflow.write_text(original.replace(
-                        'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run',
+                        'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release',
                         f"run: {launcher} ./release.sh",
                     ))
                     with self.assertRaises(guard.Unsafe):
@@ -318,7 +337,7 @@ class ReleaseTests(unittest.TestCase):
             workflow_path.parent.mkdir(parents=True)
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             workflow = (ROOT / ".github/workflows/release.yml").read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             self.assertIn(original, workflow)
             for executable in ("mvn", "/usr/bin/mvn", "./mvnw", "${MVNCMD}", "$MVNCMD"):
                 for script in (
@@ -350,7 +369,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             workflow_path = root / ".github/workflows/release.yml"
             workflow = workflow_path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             for executable in ('$(printf mvn)', '"$(printf mvn)"', '`printf mvn`',
                                '$TOOL', '${TOOLS}/mvn', './mv*'):
                 for prefix in ('', 'SAFE=true ', 'exec ', 'env '):
@@ -386,7 +405,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             path = root / ".github/workflows/release.yml"
             workflow = path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             for key in ('run :', '"run":', "'run':", '"run" :', "'run'  :"):
                 for value in ('mvn release:perform', '"mvn release:perform"',
                               '|\n          mvn release:perform',
@@ -454,7 +473,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             path = root / '.github/workflows/release.yml'
             workflow = path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             for command in ('python3 "$RELEASE_GUARD" run mvn clean -Dsafe.path=/tmp/#bash',
                             "python3 '$RELEASE_GUARD' run mvn clean -Dsafe.path=/tmp/#bash",
                             'mvn release:perform # RELEASE_GUARD'):
@@ -508,7 +527,7 @@ class ReleaseTests(unittest.TestCase):
             workflow_path.parent.mkdir(parents=True)
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             workflow = (ROOT / ".github/workflows/release.yml").read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             self.assertIn(original, workflow)
             for launcher in ("sh", "bash", "dash", "ash", "ksh", "zsh", "fish", "/bin/bash"):
                 for script in ("mvn -B release:perform", "$MVNCMD clean"):
@@ -591,7 +610,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             workflow_path = root / ".github/workflows/release.yml"
             workflow = workflow_path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             self.assertIn(original, workflow)
             for command in commands:
                 with self.subTest(command=command, source="workflow"):
@@ -625,7 +644,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / "pom.xml", root / "pom.xml")
             workflow_path = root / ".github/workflows/release.yml"
             workflow = workflow_path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             for command in commands:
                 with self.subTest(command=command):
                     workflow_path.write_text(workflow.replace(original, 'run: ' + json.dumps(command)))
@@ -642,7 +661,7 @@ class ReleaseTests(unittest.TestCase):
             for value in ("*release", "&release mvn release:perform", "!!str mvn release:perform"):
                 with self.subTest(value=value):
                     path.write_text("command: &release mvn release:perform\n" +
-                                    workflow.replace('run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run', "run: " + value))
+                                    workflow.replace('run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release', "run: " + value))
                     with self.assertRaisesRegex(guard.Unsafe, "aliased or tagged"):
                         guard.check_policy(root)
 
@@ -663,7 +682,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / 'pom.xml', root / 'pom.xml')
             workflow_path = root / '.github/workflows/release.yml'
             workflow = workflow_path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             self.assertIn(original, workflow)
             for command in commands:
                 with self.subTest(command=command, source='workflow'):
@@ -687,7 +706,7 @@ class ReleaseTests(unittest.TestCase):
             shutil.copy(ROOT / 'pom.xml', root / 'pom.xml')
             workflow_path = root / '.github/workflows/release.yml'
             workflow = workflow_path.read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             self.assertIn(original, workflow)
             for executable in ('mvn', '/usr/bin/mvn', './mvnw', '$MVNCMD'):
                 for comment in ('# captured', '# ignored (mvn deploy) <(mvn deploy)'):
@@ -721,7 +740,7 @@ class ReleaseTests(unittest.TestCase):
             workflow_path = root / '.github/workflows/release.yml'
             workflow = workflow_path.read_text()
             makefile = (ROOT / 'Makefile').read_text()
-            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release-dry-run'
+            original = 'run: make -f "$RUNNER_TEMP/release-safety/Makefile" RELEASE_GUARD="$RUNNER_TEMP/release-safety/guard.py" release'
             self.assertIn(original, workflow)
             for command in commands:
                 with self.subTest(command=command):
