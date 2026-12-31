@@ -222,6 +222,11 @@ public class CqlRequestHandler implements Throttled {
         } else {
           // Registration failed before admission, so there is no throttler permit to release.
           setFinalErrorWithoutThrottlerRelease(initialStatement, t, null, -1);
+          // Another thread may have dequeued and admitted this request while register() was
+          // throwing; the admission then transferred a permit to this request after all.
+          if (admitted) {
+            releaseThrottlerForCompletedResult();
+          }
         }
         if (t instanceof java.lang.Error) {
           throw (java.lang.Error) t;
@@ -265,6 +270,12 @@ public class CqlRequestHandler implements Throttled {
       }
 
       sendRequest(initialStatement, null, queryPlan, 0, 0, true);
+      // The result can complete while sendRequest() is in progress (for example due to a timeout
+      // or cancellation). Release any permit that is still held here; the helper is idempotent
+      // through throttlerReleased.
+      if (result.isDone()) {
+        releaseThrottlerForCompletedResult();
+      }
     } catch (Throwable t) {
       // Throttlers invoke this callback synchronously after admitting the request. Contain setup
       // failures so the normal terminal path releases the permit and scheduled work. Ordinary

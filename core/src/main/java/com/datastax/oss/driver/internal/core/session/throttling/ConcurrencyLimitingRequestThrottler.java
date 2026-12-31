@@ -120,6 +120,21 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
       LOG.trace("[{}] Enqueuing request", logPrefix);
       queue.offer(request);
 
+      // A completion that raced with the capacity check above may have drained the queue, or
+      // released a permit, before this request became visible. Nobody is left to wake it in that
+      // case, so hand the permit over here.
+      try {
+        drainQueue();
+      } catch (Throwable t) {
+        // drainQueue() can run another request's callback. If that callback throws an Error the
+        // caller of register() will fail this request, so it must not stay queued: a queued
+        // request that is never signalled would keep the permit it claims later.
+        if (queue.remove(request)) {
+          queueSize.decrementAndGet();
+        }
+        throw t;
+      }
+
       // Double-check that we were still supposed to be enqueued; it is possible
       // that the session was closed while we were enqueuing, it's also possible
       // that it is right now removing the request, so we need to check both
@@ -133,12 +148,20 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
     } else {
       LOG.trace("[{}] Rejecting request because of full queue", logPrefix);
       queueSize.decrementAndGet();
-      fail(
-          request,
-          String.format(
-              "The session has reached its maximum capacity "
-                  + "(concurrent requests: %d, queue size: %d)",
-              maxConcurrentRequests, maxQueueSize));
+      try {
+        fail(
+            request,
+            String.format(
+                "The session has reached its maximum capacity "
+                    + "(concurrent requests: %d, queue size: %d)",
+                maxConcurrentRequests, maxQueueSize));
+      } finally {
+        // Concurrent registrations can transiently claim capacity that they then roll back. That
+        // rollback can free a permit for a request that is already queued, so wake it before
+        // returning even though this request was rejected. The hand-off must also happen when the
+        // rejection callback throws.
+        drainQueue();
+      }
     }
   }
 
@@ -246,19 +269,67 @@ public class ConcurrencyLimitingRequestThrottler implements RequestThrottler {
 
   @Nullable
   private Throttled onRequestDoneAndDequeNext() {
-    if (!closed) {
+    outer:
+    while (!closed) {
       Throttled nextRequest = queue.poll();
-      if (nextRequest == null) {
-        concurrentRequests.decrementAndGet();
-      } else {
+      if (nextRequest != null) {
         queueSize.decrementAndGet();
         LOG.trace("[{}] Starting dequeued request", logPrefix);
         return nextRequest;
       }
+      int afterRelease = concurrentRequests.decrementAndGet();
+      // A request may have been enqueued after our poll() but before the decrement, and it
+      // observed no free permit because the release had not happened yet. Take the permit back
+      // and hand it over instead of leaving the request stranded. Another completion can move the
+      // count between the decrement and the CAS, so re-read it and keep trying while capacity is
+      // still available.
+      while (afterRelease < maxConcurrentRequests && !queue.isEmpty()) {
+        if (concurrentRequests.compareAndSet(afterRelease, afterRelease + 1)) {
+          continue outer;
+        }
+        afterRelease = concurrentRequests.get();
+      }
+      break;
     }
 
     // no next task was dequeued
     return null;
+  }
+
+  /**
+   * Starts at most one queued request if a permit is available.
+   *
+   * <p>Called after a request is enqueued and from the rejection path: a completion that raced with
+   * the capacity check in {@link #register(Throttled)} can have drained the queue, or released its
+   * permit, before the new request became visible. In that case no active request is left to wake
+   * it, and it would wait until the next registration (or forever when the request timeout is
+   * disabled).
+   */
+  private void drainQueue() {
+    while (!closed) {
+      int current = concurrentRequests.get();
+      if (current >= maxConcurrentRequests) {
+        return;
+      }
+      if (!concurrentRequests.compareAndSet(current, current + 1)) {
+        continue;
+      }
+      Throttled nextRequest = queue.poll();
+      if (nextRequest == null) {
+        // The queue is empty after all; give the permit back so the accounting stays correct.
+        int afterRelease = concurrentRequests.decrementAndGet();
+        // A request can be enqueued after our poll() but before this release, and it would then
+        // have seen no free permit. Re-check before leaving, so the hand-off is not lost.
+        if (afterRelease < maxConcurrentRequests && !queue.isEmpty()) {
+          continue;
+        }
+        return;
+      }
+      queueSize.decrementAndGet();
+      LOG.trace("[{}] Starting dequeued request", logPrefix);
+      notifyReady(nextRequest, true);
+      return;
+    }
   }
 
   @Override
