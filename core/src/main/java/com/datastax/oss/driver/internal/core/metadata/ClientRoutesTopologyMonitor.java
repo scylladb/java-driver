@@ -107,7 +107,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
       new AtomicReference<>(Collections.emptyMap());
 
   private final boolean useSSL;
-  private volatile boolean closed = false;
+  private final AtomicBoolean closed = new AtomicBoolean();
   private final AtomicInteger consecutiveEmptyResults = new AtomicInteger(0);
 
   private final AtomicReference<RefreshFuture> inFlightRefresh = new AtomicReference<>();
@@ -154,7 +154,8 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     }
   }
 
-  private volatile Object clientRoutesUpdateKey;
+  private final Object clientRoutesListenerLock = new Object();
+  private Object clientRoutesUpdateKey;
 
   public ClientRoutesTopologyMonitor(
       @NonNull InternalDriverContext context, @NonNull ClientRoutesConfig config) {
@@ -182,16 +183,19 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
 
   @Override
   public CompletionStage<Void> init() {
-    if (closed) {
+    if (closed.get()) {
       return CompletableFuture.completedFuture(null);
     }
-    this.clientRoutesUpdateKey =
+    Object key =
         context
             .getEventBus()
             .register(ClientRoutesUpdateEvent.class, this::onClientRoutesUpdateEvent);
-    if (closed) {
-      // init() raced with closeAsync(): unregister listeners we just added
-      context.getEventBus().unregister(clientRoutesUpdateKey, ClientRoutesUpdateEvent.class);
+    synchronized (clientRoutesListenerLock) {
+      clientRoutesUpdateKey = key;
+    }
+    if (closed.get()) {
+      // init() raced with closeAsync(): unregister the listener we just added
+      unregisterClientRoutesUpdateListener();
       return CompletableFuture.completedFuture(null);
     }
     // First establish the control connection (super.init()), then pre-load client routes so that
@@ -203,9 +207,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
         .whenComplete(
             (result, error) -> {
               if (error != null) {
-                context
-                    .getEventBus()
-                    .unregister(clientRoutesUpdateKey, ClientRoutesUpdateEvent.class);
+                unregisterClientRoutesUpdateListener();
               }
             });
   }
@@ -235,7 +237,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   @Nullable
   public InetSocketAddress resolve(@NonNull UUID hostId)
       throws IllegalStateException, UnknownHostException {
-    if (closed) {
+    if (closed.get()) {
       throw new IllegalStateException("Topology monitor is closed");
     }
     ClientRouteRecord route = resolvedRoutesCache.get().get(hostId);
@@ -255,7 +257,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
    * call. Callers must not assume the cache reflects their specific request upon completion.
    */
   public CompletionStage<Void> refresh() {
-    if (closed) {
+    if (closed.get()) {
       return CompletableFuture.completedFuture(null);
     }
     // Keep caller cancellation or completion separate from the shared query ownership token.
@@ -311,7 +313,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
     // request queued against a newer sentinel; queryClientRoutesAndCache's CAS then requeues it
     // behind that owner instead of starting an overlapping query.
     RefreshRequest queued = queuedRefresh.getAndSet(null);
-    if (queued != null && !closed) {
+    if (queued != null && !closed.get()) {
       queryClientRoutesAndCache(queued.connectionIds, queued.hostIds);
     }
   }
@@ -585,7 +587,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
    */
   private void completeAndDrain(RefreshFuture sentinel) {
     RefreshRequest next = queuedRefresh.getAndSet(null);
-    if (next != null && !closed) {
+    if (next != null && !closed.get()) {
       // Re-arm the slot with a new sentinel before releasing the old one,
       // so no window exists where the slot is empty while a drain is pending.
       RefreshFuture nextSentinel = new RefreshFuture();
@@ -600,7 +602,7 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   }
 
   private void onClientRoutesUpdateEvent(ClientRoutesUpdateEvent event) {
-    if (closed) {
+    if (closed.get()) {
       return;
     }
     List<String> eventConnectionIds = event.getConnectionIds();
@@ -1053,12 +1055,28 @@ public class ClientRoutesTopologyMonitor extends DefaultTopologyMonitor {
   @NonNull
   @Override
   public CompletionStage<Void> closeAsync() {
-    closed = true;
-    if (clientRoutesUpdateKey != null) {
-      context.getEventBus().unregister(clientRoutesUpdateKey, ClientRoutesUpdateEvent.class);
+    if (!closed.compareAndSet(false, true)) {
+      return closeFuture();
+    }
+    try {
+      unregisterClientRoutesUpdateListener();
+    } catch (RuntimeException e) {
+      closeFuture().toCompletableFuture().completeExceptionally(e);
+      return closeFuture();
     }
     LOG.debug("[{}] ClientRoutesTopologyMonitor closed", logPrefix);
     return super.closeAsync();
+  }
+
+  private void unregisterClientRoutesUpdateListener() {
+    // A close racing with failed initialization must wait for unregistration to finish.
+    synchronized (clientRoutesListenerLock) {
+      Object key = clientRoutesUpdateKey;
+      if (key != null) {
+        clientRoutesUpdateKey = null;
+        context.getEventBus().unregister(key, ClientRoutesUpdateEvent.class);
+      }
+    }
   }
 
   /**
