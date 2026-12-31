@@ -491,7 +491,12 @@ public class ControlConnection implements EventCallback, AsyncAutoCloseable {
                           logPrefix,
                           channel);
                       channel.forceClose();
-                      connect(nodes, errors, onSuccess, onFailure);
+                      connect(
+                          nodes,
+                          addDropError(
+                              errors, node, "Node " + node + " became ignored while connecting"),
+                          onSuccess,
+                          onFailure);
                     } else if (lastNodeState.containsKey(node)
                         && (lastState == null /*(removed)*/
                             || lastState == NodeState.FORCED_DOWN)) {
@@ -501,7 +506,14 @@ public class ControlConnection implements EventCallback, AsyncAutoCloseable {
                           logPrefix,
                           channel);
                       channel.forceClose();
-                      connect(nodes, errors, onSuccess, onFailure);
+                      connect(
+                          nodes,
+                          addDropError(
+                              errors,
+                              node,
+                              "Node " + node + " was removed or forced down while connecting"),
+                          onSuccess,
+                          onFailure);
                     } else {
                       LOG.debug("[{}] New channel opened {}", logPrefix, channel);
                       DriverChannel previousChannel = ControlConnection.this.channel;
@@ -562,16 +574,16 @@ public class ControlConnection implements EventCallback, AsyncAutoCloseable {
                                   channel.forceClose();
                                   // Recorded like every other drop; on init this list is what the
                                   // user sees. A reconnection discards it, leaving the debug log.
-                                  List<Entry<Node, Throwable>> newErrors =
-                                      (errors == null) ? new ArrayList<>() : errors;
-                                  newErrors.add(
-                                      new SimpleEntry<>(
+                                  connect(
+                                      nodes,
+                                      addDropError(
+                                          errors,
                                           node,
-                                          new Exception(
-                                              "Control node "
-                                                  + resolvedNode
-                                                  + " is ignored, removed or forced down")));
-                                  connect(nodes, newErrors, onSuccess, onFailure);
+                                          "Control node "
+                                              + resolvedNode
+                                              + " is ignored, removed or forced down"),
+                                      onSuccess,
+                                      onFailure);
                                 } else {
                                   controlNodeState = new ControlNodeState(resolvedNode, null);
                                   context
@@ -599,6 +611,14 @@ public class ControlConnection implements EventCallback, AsyncAutoCloseable {
                 },
                 adminExecutor);
       }
+    }
+
+    /** Records why a candidate was dropped after its channel had opened. */
+    private List<Entry<Node, Throwable>> addDropError(
+        List<Entry<Node, Throwable>> errors, Node node, String reason) {
+      List<Entry<Node, Throwable>> newErrors = (errors == null) ? new ArrayList<>() : errors;
+      newErrors.add(new SimpleEntry<>(node, new Exception(reason)));
+      return newErrors;
     }
 
     /**
