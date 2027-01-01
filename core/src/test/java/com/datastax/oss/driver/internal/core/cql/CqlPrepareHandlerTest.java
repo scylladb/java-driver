@@ -202,6 +202,42 @@ public class CqlPrepareHandlerTest {
   }
 
   @Test
+  public void should_fail_with_session_closed_when_query_plan_is_empty_and_session_is_closed() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      when(harness.getSession().isClosed()).thenReturn(true);
+
+      CompletionStage<PreparedStatement> prepareFuture =
+          new CqlPrepareHandler(PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test")
+              .handle();
+
+      assertThatStage(prepareFuture)
+          .isFailed(
+              error -> {
+                assertThat(error).isInstanceOf(SessionClosedException.class);
+                assertThat(error).hasMessage("Session is closed");
+              });
+    }
+  }
+
+  @Test
+  public void should_fail_with_session_closed_when_query_plan_is_empty_and_session_is_closing() {
+    try (RequestHandlerTestHarness harness = RequestHandlerTestHarness.builder().build()) {
+      when(harness.getSession().isClosing()).thenReturn(true);
+
+      CompletionStage<PreparedStatement> prepareFuture =
+          new CqlPrepareHandler(PREPARE_REQUEST, harness.getSession(), harness.getContext(), "test")
+              .handle();
+
+      assertThatStage(prepareFuture)
+          .isFailed(
+              error -> {
+                assertThat(error).isInstanceOf(SessionClosedException.class);
+                assertThat(error).hasMessage("Session is closed");
+              });
+    }
+  }
+
+  @Test
   public void should_not_reprepare_on_other_nodes_if_disabled_in_config() {
     RequestHandlerTestHarness.Builder harnessBuilder = RequestHandlerTestHarness.builder();
     PoolBehavior node1Behavior = harnessBuilder.customBehavior(node1);

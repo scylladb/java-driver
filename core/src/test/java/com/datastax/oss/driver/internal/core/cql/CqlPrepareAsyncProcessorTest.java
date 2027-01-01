@@ -25,8 +25,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.datastax.oss.driver.api.core.AllNodesFailedException;
 import com.datastax.oss.driver.api.core.cql.PrepareRequest;
 import com.datastax.oss.driver.api.core.cql.PreparedStatement;
+import com.datastax.oss.driver.api.core.metadata.Node;
 import com.datastax.oss.driver.api.core.type.DataTypes;
 import com.datastax.oss.driver.api.core.type.UserDefinedType;
 import com.datastax.oss.driver.internal.core.type.UserDefinedTypeBuilder;
@@ -154,6 +156,28 @@ public class CqlPrepareAsyncProcessorTest {
       await().until(() -> retry.get() != null);
       // The retry starts a new attempt and hits Mockito's second timer behavior.
       assertThatStage(retry.get()).isFailed(error -> assertThat(error).isSameAs(retryFailure));
+      assertThat(cache.getIfPresent(request)).isNull();
+    }
+  }
+
+  @Test
+  public void should_complete_and_invalidate_cached_future_if_handler_stage_fails() {
+    PrepareRequest request = new DefaultPrepareRequest("SELECT 1");
+
+    try (RequestHandlerTestHarness harness =
+        RequestHandlerTestHarness.builder().withEmptyPool(mock(Node.class)).build()) {
+      CompletionStage<PreparedStatement> first =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThatStage(first)
+          .isFailed(error -> assertThat(error).isInstanceOf(AllNodesFailedException.class));
+      assertThat(cache.getIfPresent(request)).isNull();
+
+      CompletionStage<PreparedStatement> retry =
+          processor.process(request, harness.getSession(), harness.getContext(), "test");
+
+      assertThatStage(retry)
+          .isFailed(error -> assertThat(error).isInstanceOf(AllNodesFailedException.class));
       assertThat(cache.getIfPresent(request)).isNull();
     }
   }

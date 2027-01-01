@@ -19,16 +19,7 @@ under the License.
 
 ## Upgrade guide
 
-### 4.19.3
-
-#### Ordering of points in DefaultPolygon
-
-This version includes an update to the ESRI dependency which appears to be more strict about following the OGC
-requirement that points of a polygon should be returned in counter-clockwise order.  It's possible that
-previous versions of the driver could have returned these points in a different order so if your application
-relies on the ordering of points in a polygon make sure to test this behaviour when upgrading.
-
-### 4.19.2.4
+### 4.19.4.2
 
 #### Session shutdown failures use `SessionClosedException`
 
@@ -42,6 +33,15 @@ After `execute()` accepts a request, a stopped timer used to produce `IllegalSta
 request execution and prepared-statement handlers. Those paths now report
 `SessionClosedException` as well. Callers that previously relied on the old timer failure must
 handle this new exception type when shutdown races with request handling.
+
+### 4.19.3
+
+#### Ordering of points in DefaultPolygon
+
+This version includes an update to the ESRI dependency which appears to be more strict about following the OGC
+requirement that points of a polygon should be returned in counter-clockwise order.  It's possible that
+previous versions of the driver could have returned these points in a different order so if your application
+relies on the ordering of points in a polygon make sure to test this behaviour when upgrading.
 
 ### 4.19.2.3
 
