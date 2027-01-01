@@ -763,23 +763,30 @@ public class CqlRequestHandler implements Throttled {
                   context,
                   executionProfile));
     }
-    if (result.completeExceptionally(error)) {
-      cancelScheduledTasks();
-      if (!(requestTracker instanceof NoopRequestTracker)) {
-        long latencyNanos = System.nanoTime() - startTimeNanos;
-        requestTracker.onError(
-            statement, error, latencyNanos, executionProfile, node, handlerLogPrefix);
-      }
-      if (releaseThrottler) {
+    boolean completed = false;
+    try {
+      // Release before completing: failure callbacks run inside completeExceptionally, and a
+      // request that they start must not count against this one.
+      if (releaseThrottler && !result.isDone()) {
         releaseThrottler(error);
       }
-      if (error instanceof DriverTimeoutException) {
-        sessionMetricUpdater.incrementCounter(
-            DefaultSessionMetric.CQL_CLIENT_TIMEOUTS, executionProfile.getName());
+    } finally {
+      // A failing release must not replace the outcome.
+      completed = result.completeExceptionally(error);
+      if (completed) {
+        cancelScheduledTasks();
+        if (!(requestTracker instanceof NoopRequestTracker)) {
+          long latencyNanos = System.nanoTime() - startTimeNanos;
+          requestTracker.onError(
+              statement, error, latencyNanos, executionProfile, node, handlerLogPrefix);
+        }
+        if (error instanceof DriverTimeoutException) {
+          sessionMetricUpdater.incrementCounter(
+              DefaultSessionMetric.CQL_CLIENT_TIMEOUTS, executionProfile.getName());
+        }
       }
-      return true;
     }
-    return false;
+    return completed;
   }
 
   private void releaseThrottlerForCompletedResult() {
