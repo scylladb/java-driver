@@ -18,8 +18,12 @@ package com.datastax.oss.driver.internal.core.protocol;
 
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class LwtInfo {
+  private static final Logger LOG = LoggerFactory.getLogger(LwtInfo.class);
+
   private static final String SCYLLA_LWT_ADD_METADATA_MARK_KEY = "SCYLLA_LWT_ADD_METADATA_MARK";
   private static final String LWT_OPTIMIZATION_META_BIT_MASK_KEY = "LWT_OPTIMIZATION_META_BIT_MASK";
 
@@ -38,7 +42,7 @@ public class LwtInfo {
   }
 
   public static LwtInfo loadFromSupportedOptions(Map<String, List<String>> supported) {
-    if (!supported.containsKey(SCYLLA_LWT_ADD_METADATA_MARK_KEY)) {
+    if (supported == null || !supported.containsKey(SCYLLA_LWT_ADD_METADATA_MARK_KEY)) {
       return null;
     }
     List<String> list = supported.get(SCYLLA_LWT_ADD_METADATA_MARK_KEY);
@@ -53,17 +57,12 @@ public class LwtInfo {
     try {
       mask = Long.parseLong(val.substring((LWT_OPTIMIZATION_META_BIT_MASK_KEY + "=").length()));
     } catch (Exception e) {
-      System.err.println(
-          "Error while parsing " + LWT_OPTIMIZATION_META_BIT_MASK_KEY + ": " + e.getMessage());
+      LOG.warn("Error while parsing {}: {}", LWT_OPTIMIZATION_META_BIT_MASK_KEY, e.getMessage());
       return null;
     }
-    if (mask > Integer.MAX_VALUE) {
-      // Unfortunately server returns mask as unsigned int32 so we have to parse it as int64 and
-      // convert to proper signed int32
-      mask += Integer.MIN_VALUE;
-      mask += Integer.MIN_VALUE;
-    }
 
+    // Unfortunately server returns mask as unsigned int32 so we have to parse it as int64 and
+    // narrow it to the signed int32 with the same bits
     return new LwtInfo((int) mask);
   }
 
